@@ -1,0 +1,32 @@
+# Run Watchbot on EC2
+
+Use Node.js 22.12 or later, `tar`, AWS CLI v2 and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) on macOS or Linux. Configure the AWS CLI for the account and region you want to bill. Its role needs CloudFormation deployment and IAM role creation permissions, access to the stack's services, EC2 start and describe, SSM Run Command and Session Manager.
+
+## Deploy
+
+1. From the repository root, fill in the Discord IDs and public key in `.env` using [the setup guide](../README.md). Keep passwords and browser profiles on the streaming machine.
+2. Run `node infra/deploy.mjs --render` to inspect the complete template. The deploy script embeds the interaction handler into the Lambda resource.
+3. Run `node infra/deploy.mjs` to create or update the **discord-watchbot** stack and start the host. This starts AWS billing. The default uses an available public subnet in the default VPC. To choose one explicitly, run `SUBNET_ID=subnet-0123456789abcdef0 node infra/deploy.mjs` with your subnet ID and a route to an internet gateway.
+4. Copy the printed interactions endpoint to the Discord application. Run the printed Session Manager command and leave that terminal open. Go to [the local desktop](http://127.0.0.1:6080/vnc.html), choose **Connect**, and sign into both sites. Close the tunnel with Ctrl+C when you're done.
+
+The host uses Amazon Linux 2023, Docker and a `c6a.xlarge` CPU instance. Measure actual playback with a viewer before reducing the size. To try a smaller machine between streams, run `INSTANCE_TYPE=c6a.large node infra/deploy.mjs`. A resize can restart the host. Performance depends on the media, client, and connection.
+
+## Updates and cost
+
+Rerun the deploy command between streams. It builds on EC2 before restarting the container. Systems Manager command history contains the compressed build inputs and public configuration. The script selects only the Docker files, package manifests, entry point, root-level `.mjs` files and the listed Discord settings. Keep credentials out of source files.
+
+The host accepts no inbound traffic. SSM forwards port 6080 to the unauthenticated desktop on loopback. Restrict session access to trusted operators. Browser sessions persist across stops and application updates in the `watchbot-profile` Docker volume. Replacing the host or deleting the stack erases that volume.
+
+The worker stops EC2 after 10 idle minutes or 45 minutes for initial sign-in. The 20 GiB encrypted gp3 disk stays billable while stopped. Running time, public IPv4, data transfer and requests to AWS services can incur charges. If a deployment fails before the worker starts, check EC2 and stop the instance to end compute charges.
+
+For manual recovery, replace `i-EXAMPLE` with the printed instance ID and use the same AWS region.
+
+| Action | Command |
+| --- | --- |
+| Stop billing for compute | `aws ec2 stop-instances --instance-ids i-EXAMPLE` |
+| Start the desktop for sign-in | `aws ec2 start-instances --instance-ids i-EXAMPLE` |
+| Reconnect once SSM comes online | `aws ssm start-session --target i-EXAMPLE --document-name AWS-StartPortForwardingSession --parameters 'portNumber=6080,localPortNumber=6080'` |
+
+The account sign-ins persist on the encrypted disk. The desktop container runs as a non-root user with Chromium and Electron's internal sandbox disabled. Restrict the instance to this workload. Keep the SSM tunnel private and close it after login.
+
+To retire the deployment and discard the saved sessions, delete the **discord-watchbot** stack in CloudFormation. The bot token created during registration is separate. Remove its SecureString from Parameter Store when retiring the app.

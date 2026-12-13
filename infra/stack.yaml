@@ -1,0 +1,240 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: One on-demand Watchbot desktop in a public subnet, administered through Systems Manager.
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+  InstanceType:
+    Type: String
+    Default: c6a.xlarge
+    AllowedValues: [c6a.large, c6a.xlarge, c6a.2xlarge, c7a.xlarge, c7i.xlarge]
+  DiscordApplicationId:
+    Type: String
+    AllowedPattern: '[0-9]{17,20}'
+  DiscordPublicKey:
+    Type: String
+    AllowedPattern: '[a-fA-F0-9]{64}'
+  DiscordGuildId:
+    Type: String
+    AllowedPattern: '[0-9]{17,20}'
+  DiscordTextChannelId:
+    Type: String
+    AllowedPattern: '[0-9]{17,20}'
+
+Resources:
+  Network:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Media and WebRTC use dynamic outbound ports.
+        must: [Keep inbound access closed. Use Session Manager for desktop access.]
+    Properties:
+      VpcId: !Ref VpcId
+      GroupDescription: Watchbot outbound media and Systems Manager
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 0.0.0.0/0
+
+  HostRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: The agent uses Run Command and Session Manager for installation and login.
+        must: [Keep application credentials out of instance metadata.]
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedEC2InstanceDefaultPolicy
+
+  HostProfile:
+    Type: AWS::IAM::InstanceProfile
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Supplies temporary AWS credentials to the host and worker.
+        must: [Use the stack-specific role.]
+    Properties:
+      Roles: [!Ref HostRole]
+
+  HostLaunch:
+    Type: AWS::EC2::LaunchTemplate
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Resolve Amazon Linux at launch so routine code updates keep the same disk.
+        must:
+          - The worker needs two IMDSv2 hops across the Docker bridge.
+          - Encrypt the browser profile on the root disk.
+    Properties:
+      LaunchTemplateData:
+        ImageId: resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+        IamInstanceProfile:
+          Name: !Ref HostProfile
+        MetadataOptions:
+          HttpTokens: required
+          HttpPutResponseHopLimit: 2
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            DeleteOnTermination: true
+            SubnetId: !Ref SubnetId
+            Groups: [!GetAtt Network.GroupId]
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 20
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+
+  Host:
+    Type: AWS::EC2::Instance
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Stop between sessions to save compute and public IPv4 charges.
+        must: [Replacing this host discards its local sign-ins.]
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref HostLaunch
+        Version: !GetAtt HostLaunch.LatestVersionNumber
+      InstanceType: !Ref InstanceType
+      InstanceInitiatedShutdownBehavior: stop
+      Tags:
+        - Key: Name
+          Value: !Ref AWS::StackName
+
+  Commands:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 600
+      VisibilityTimeout: 240
+      ReceiveMessageWaitTimeSeconds: 10
+
+  WorkerAccess:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: WatchbotWorker
+      Roles: [!Ref HostRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [sqs:ReceiveMessage, sqs:DeleteMessage]
+            Resource: !GetAtt Commands.Arn
+          - Effect: Allow
+            Action: ssm:GetParameter
+            Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/discord-watchbot/${DiscordApplicationId}/bot-token
+          - Effect: Allow
+            Action: ec2:StopInstances
+            Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Host}
+
+  ReceiverRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: WakeWorker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [sqs:SendMessage, sqs:GetQueueAttributes]
+                Resource: !GetAtt Commands.Arn
+              - Effect: Allow
+                Action: ec2:StartInstances
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Host}
+              - Effect: Allow
+                Action: ec2:DescribeInstances
+                Resource: '*'
+
+  Receiver:
+    Type: AWS::Lambda::Function
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Verify signed Discord requests while the media instance is stopped.
+        must: [Never log interaction tokens or accept unsigned commands.]
+    Properties:
+      Runtime: nodejs24.x
+      Handler: index.handler
+      Architectures: [arm64]
+      MemorySize: 1024
+      Timeout: 10
+      Role: !GetAtt ReceiverRole.Arn
+      Environment:
+        Variables:
+          APPLICATION_ID: !Ref DiscordApplicationId
+          GUILD_ID: !Ref DiscordGuildId
+          TEXT_CHANNEL_ID: !Ref DiscordTextChannelId
+          PUBLIC_KEY: !Ref DiscordPublicKey
+          QUEUE_URL: !Ref Commands
+          INSTANCE_ID: !Ref Host
+      Code:
+        ZipFile: |
+          __INLINE_INTERACTION_HANDLER__
+
+  Endpoint:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt Receiver.Arn
+      AuthType: NONE
+
+  UrlAccess:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Receiver
+      Action: lambda:InvokeFunctionUrl
+      Principal: '*'
+      FunctionUrlAuthType: NONE
+
+  UrlInvoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Receiver
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+
+  WakeRetry:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Recheck requests queued while EC2 was stopping
+      ScheduleExpression: rate(1 minute)
+      Targets:
+        - Id: Retry
+          Arn: !GetAtt Receiver.Arn
+
+  RetryPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Receiver
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt WakeRetry.Arn
+
+Outputs:
+  QueueUrl:
+    Value: !Ref Commands
+  InteractionsUrl:
+    Description: Set this as the Discord application's Interactions Endpoint URL
+    Value: !GetAtt Endpoint.FunctionUrl
+  InstanceId:
+    Description: Session Manager target and streaming worker
+    Value: !Ref Host
+  Region:
+    Description: Region for AWS SDK calls from the worker
+    Value: !Ref AWS::Region

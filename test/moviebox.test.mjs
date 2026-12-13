@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { after, afterEach, before, beforeEach, describe, test } from 'node:test';
+import { chromium } from 'playwright-core';
+import { prepare, search } from '../moviebox.mjs';
+
+const origin = 'https://www.movieboxpro.app';
+const movie = { title: 'Arrival', kind: 'movie', url: origin + '/movie/11' };
+const series = { title: 'The Wire', kind: 'series', url: origin + '/tvshow/22' };
+
+// Record a short fixture in Chromium so the test exercises real decoding and seeking.
+const player = `
+  <video muted></video>
+  <script>
+    const canvas = document.createElement('canvas');
+    const recorder = new MediaRecorder(canvas.captureStream(20));
+    recorder.ondataavailable = event => {
+      document.querySelector('video').src = URL.createObjectURL(event.data);
+    };
+    recorder.start();
+    let frame = 0;
+    const draw = setInterval(() => {
+      canvas.getContext('2d').fillRect(frame++, 0, 1, 100);
+      if (frame === 12) {
+        clearInterval(draw);
+        recorder.stop();
+      }
+    }, 50);
+  </script>`;
+
+describe('MovieBoxPro browser UI', { skip: !process.env.CHROME_PATH }, () => {
+  let browser, page;
+  before(async () => {
+    browser = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+  });
+  after(async () => browser?.close());
+  beforeEach(async () => {
+    page = await browser.newPage();
+    await page.route('**/*', route => route.abort());
+  });
+  afterEach(async () => page?.close());
+
+  function mock(path, body) {
+    return page.route(origin + path, route => route.fulfill({ contentType: 'text/html', body }));
+  }
+
+  test('encodes the query, keeps unique same-site titles and limits choices', async () => {
+    await mock('/index/search?word=A%26B+%231', `
+      <div class="search_info">
+        <a href="https://other.test/movie/1">Offsite</a>
+        <a href="/movie/11?play=1"><b class="name">Arrival</b> (2016)</a>
+        <a href="/movie/11">Duplicate</a>
+        <a href="/tvshow/22" title="The Wire">Series</a>
+        <a href="/movie/12">Title 3</a>
+        <a href="/movie/13">Title 4</a>
+        <a href="/movie/14">Title 5</a>
+        <a href="/movie/15">Title 6</a>
+      </div>`);
+    const results = await search(page, 'A&B #1');
+    assert.equal(results.length, 5);
+    assert.deepEqual(results[0], { ...movie, year: '2016' });
+    assert.deepEqual(results[1], series);
+  });
+
+  test('distinguishes empty results from a login gate', async () => {
+    await mock('/index/search?word=empty', '<div class="search_info">No results</div>');
+    assert.deepEqual(await search(page, 'empty'), []);
+    await mock('/index/search?word=login', '<button class="login_btn">Sign In</button>');
+    await assert.rejects(search(page, 'login'), /Sign in/);
+  });
+
+  test('rejects unexpected links and invalid episode input before navigating', async () => {
+    await assert.rejects(prepare(page, { ...movie, url: origin + '.other.test/movie/1' }), /Invalid/);
+    await assert.rejects(prepare(page, series, { episode: 0 }), /positive/);
+    assert.equal(page.url(), 'about:blank');
+  });
+
+  test('rejects an unexpected title before interacting with the player', async () => {
+    await mock('/movie/11', `
+      <script>history.replaceState(null, '', '/movie/12')</script>
+      <button class="start_app">Play</button>`);
+    await assert.rejects(prepare(page, movie), /Unexpected MovieBoxPro/);
+  });
+
+  test('prefers 1080p and leaves a decoded video paused at the start', async () => {
+    await mock('/movie/11', `
+      <button class="start_app" onclick="picker.hidden=false">Play</button>
+      <ul class="sidebarbg2" id="picker" hidden>
+        <li class="play" onclick="document.querySelector('iframe').src='/sd'">480p</li>
+        <li class="play" onclick="document.querySelector('iframe').src='/player'">1080p</li>
+      </ul>
+      <iframe></iframe>`);
+    await mock('/player', player);
+    const video = await prepare(page, movie);
+    assert.deepEqual(await video.evaluate(v => [v.paused, v.muted, v.currentTime, v.videoWidth]),
+      [true, true, 0, 300]);
+  });
+
+  test('selects the requested episode, defaulting to the first', async () => {
+    for (const [season, episode] of [[1, 1], [2, 3]]) {
+      await mock('/tvshow/22?season=' + season, `
+        <button class="start_app">Resume another episode</button>
+        <button class="start_app_episode" season="${season}" episode="${episode}"
+          onclick="document.querySelector('video').hidden=false">Watch</button>
+        ${player.replace('<video muted>', '<video hidden muted>')}`);
+      const selection = season === 1 ? undefined : { season, episode };
+      const video = await prepare(page, series, selection);
+      assert.equal(await video.evaluate(v => v.paused), true);
+    }
+  });
+});

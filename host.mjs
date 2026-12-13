@@ -1,0 +1,130 @@
+import { randomUUID } from 'node:crypto';
+import { chromium } from 'playwright-core';
+import { prepare, search } from './moviebox.mjs';
+import { voiceControls, voiceReader, waitForDesktop } from './discord.mjs';
+
+const site = 'https://www.movieboxpro.app';
+
+export async function openPlayer(directory, executablePath) {
+  const context = await chromium.launchPersistentContext(directory, {
+    executablePath,
+    headless: false,
+    viewport: null,
+    args: ['--kiosk', '--autoplay-policy=no-user-gesture-required',
+      '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling'],
+  });
+  const page = context.pages()[0] ?? await context.newPage();
+  page.setDefaultTimeout(10_000);
+  await page.goto(site, { waitUntil: 'domcontentloaded' }).catch(() => {});
+  return page;
+}
+
+export async function focusVideo(page, video) {
+  const title = 'Watchbot-' + randomUUID().slice(0, 12);
+  await page.evaluate(name => { document.title = name; }, title);
+  await video.evaluate(async player => {
+    await player.requestFullscreen();
+    if (document.fullscreenElement !== player) throw new Error('Fullscreen failed.');
+  });
+  await page.waitForFunction(() => innerWidth === 1920 && innerHeight === 1080, null, { timeout: 4000 });
+  return title;
+}
+
+export function createHost(page, getDesktop, config) {
+  let call;
+  let player;
+  let lastProgress;
+  let position;
+  let started;
+  let faulted = false;
+
+  const allowMediaOnly = route => {
+    const request = route.request();
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) return route.abort();
+    return route.continue();
+  };
+  const closePopup = popup => popup.close().catch(() => {});
+
+  async function stop() {
+    if (!call) return;
+    try {
+      await player?.evaluate(video => { video.pause(); }, undefined, { timeout: 1500 }).catch(() => {});
+      await call.leave();
+      await page.unroute('**/*', allowMediaOnly);
+      page.context().off('page', closePopup);
+      await page.goto('about:blank');
+    } catch {
+      // A broken Discord UI must not leave a shared window open for the next search.
+      faulted = true;
+      await page.context().close().catch(() => {});
+    } finally {
+      call = undefined;
+      player = undefined;
+    }
+  }
+
+  async function start(result, selection) {
+    const desktop = getDesktop();
+    if (!desktop || !desktop.url().startsWith('https://discord.com/channels/')) {
+      throw new Error('Sign in to the Discord desktop client.');
+    }
+    call = voiceControls(desktop, config, await voiceReader(config));
+    try {
+      await page.bringToFront();
+      player = await prepare(page, result, selection);
+      if (page.context().pages().length !== 1) throw new Error('Close extra browser tabs.');
+      page.context().on('page', closePopup);
+      await page.route('**/*', allowMediaOnly);
+      const title = await focusVideo(page, player);
+      await desktop.bringToFront();
+      await call.join();
+      await call.share(title);
+      await page.bringToFront();
+      const size = await player.evaluate(async video => {
+        if (document.fullscreenElement !== video) throw new Error('Lost fullscreen.');
+        video.muted = false;
+        video.volume = 1;
+        await video.play();
+        return { width: video.videoWidth, height: video.videoHeight };
+      });
+      position = 0;
+      started = lastProgress = Date.now();
+      return size;
+    } catch (error) {
+      await stop();
+      throw error;
+    }
+  }
+
+  async function isPlaying() {
+    if (!call || !player || Date.now() - started > 6 * 60 * 60_000) return false;
+    try {
+      if (!(await call.live()) || new URL(page.url()).origin !== site) return false;
+      const current = await player.evaluate(video =>
+        video.ended || document.fullscreenElement !== video ? null : video.currentTime,
+      undefined, { timeout: 2000 });
+      if (current === null) return false;
+      if (current > position) lastProgress = Date.now();
+      position = current;
+      return Date.now() - lastProgress < 90_000;
+    } catch {
+      return false;
+    }
+  }
+
+  return {
+    search: title => search(page, title),
+    start, stop, isPlaying,
+    get faulted() { return faulted || page.isClosed(); },
+    async close() {
+      await stop();
+      await page.context().close();
+    },
+  };
+}
+
+export async function launchHost(config) {
+  const page = await openPlayer('/home/node/profile/player', process.env.CHROME_PATH);
+  const getDesktop = await waitForDesktop();
+  return createHost(page, getDesktop, config);
+}

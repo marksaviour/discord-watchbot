@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createWatch } from '../watch.mjs';
+
+const film = { kind: 'movie', title: 'Arrival', year: '2016' };
+const series = { kind: 'series', title: 'The Wire' };
+const member = { user: { id: 'viewer' } };
+const other = { user: { id: 'other' } };
+const watch = {
+  id: '1', member,
+  data: { name: 'watch', options: [
+    { name: 'title', value: '  Arrival ' }, { name: 'episode', value: 3 },
+  ] },
+};
+const click = (action, id = '1') => ({
+  id: '2', member, data: { custom_id: `watch:${action}:${id}` },
+});
+
+function setup() {
+  const events = [];
+  const host = {
+    async search(query) {
+      events.push(query);
+      return [film, series];
+    },
+    async start(result, selection) {
+      events.push({ result, selection });
+      return { width: 1920, height: 1080 };
+    },
+    async isPlaying() { return false; },
+    async stop() { events.push('stop'); },
+  };
+  return { bot: createWatch(host, 'voice'), events, host };
+}
+
+test('only the requester can confirm the displayed title and episode once', async () => {
+  const { bot, events } = setup();
+  assert.match((await bot.handle(watch)).content, /Arrival.*2016/);
+  assert.match((await bot.handle(click('next'))).content, /The Wire.*S1 E3/);
+  await bot.handle({ ...click('confirm', '2'), member: other });
+  await bot.handle(click('confirm'));
+  assert.deepEqual(events, ['Arrival']);
+  assert.match((await bot.handle(click('confirm', '2'))).content, /Streaming.*The Wire/);
+  await bot.handle(click('confirm', '2'));
+  await bot.handle({ ...watch, member: other });
+  assert.deepEqual(events, ['Arrival', { result: series, selection: { season: 1, episode: 3 } }]);
+  assert.equal(bot.active, true);
+  await bot.check();
+  assert.equal(events.at(-1), 'stop');
+  assert.equal(bot.active, false);
+});
+
+test('a cancelled or expired selection never starts a stream', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const { bot, events } = setup();
+  await bot.handle(watch);
+  await bot.handle(click('cancel'));
+  await bot.handle(click('confirm'));
+  await bot.handle(watch);
+  t.mock.timers.tick(300_000);
+  await bot.handle(click('confirm'));
+  assert.deepEqual(events, ['Arrival', 'Arrival']);
+});
+
+test('failed setup releases the host and only the requester or admin can stop playback', async () => {
+  const { bot, host, events } = setup();
+  await bot.handle(watch);
+  const start = host.start;
+  host.start = async () => { throw new Error('Playback unavailable'); };
+  await assert.rejects(bot.handle(click('confirm')), /unavailable/);
+  assert.equal(bot.active, false);
+  host.start = start;
+  await bot.handle(watch);
+  await bot.handle(click('confirm'));
+  await bot.handle({ member: other, data: { name: 'stop' } });
+  assert.equal(bot.active, true);
+  await bot.handle({ member, data: { name: 'stop' } });
+  assert.equal(events.at(-1), 'stop');
+  await bot.handle(watch);
+  await bot.handle(click('confirm'));
+  await bot.handle({ member: { ...other, permissions: '8' }, data: { name: 'stop' } });
+  assert.equal(bot.active, false);
+});

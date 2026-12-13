@@ -1,0 +1,38 @@
+# Discord Watchbot
+
+Use `/watch title:Arrival` or `/watch title:The Wire season:2 episode:3` in the configured text channel. The bot sends a private title confirmation. Choose **Next match**, **Cancel** or **Confirm**. The selection expires in five minutes. Series default to season 1, episode 1. The requester or an administrator can end playback with `/stop`.
+
+**This is an experimental integration.** A Discord application handles slash commands. A separate, signed-in Nitro user runs the desktop client for screen sharing. Discord prohibits automating user accounts and can terminate that account, including in a private server. [Discord account automation policy](https://support.discord.com/hc/en-us/articles/115002192352-Automated-User-Accounts-Self-Bots)
+
+## Setup
+
+1. Install Node.js 22.12 or newer and the [AWS prerequisites](infra/README.md). Use one AWS account and region for registration and deployment.
+2. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications). Enable **Guild Install**, select `applications.commands` and `bot`, and install it in the server. Give the bot **View Channel** and **Connect** for the voice channel so it can check the streamer's [voice state](https://docs.discord.com/developers/resources/voice). Grant the streamer **View Channel**, **Connect**, **Speak** and **Video**. Limit access to the text channel to members allowed to start the instance.
+3. Run `npm ci`. Copy `.env.example` to `.env` if needed and fill in the fields below. Keep the file private. The deployment script sends only the public key and IDs to the host.
+4. Run `npm run register` locally. This upserts the two guild commands and stores the bot token in AWS Systems Manager Parameter Store as an encrypted SecureString at `/discord-watchbot/<application-id>/bot-token`. The operator needs `ssm:PutParameter`. After registration you can remove the local token value. Repeat registration after token rotation.
+5. Follow the [EC2 deployment guide](infra/README.md). Paste the printed **InteractionsUrl** into the app's **Interactions Endpoint URL** and save. Sign in to the dedicated Discord account and MovieBoxPro directly on the private desktop. Use Alt+Tab to switch windows. Set Discord to English and keep the server's voice channel visible. Close any extra Chromium tabs after sign-in.
+
+| Local setting | Where to find it |
+| --- | --- |
+| `DISCORD_APPLICATION_ID`, `DISCORD_PUBLIC_KEY` | Application's General Information page |
+| `DISCORD_BOT_TOKEN` | Application's Bot page, used for registration and voice checks |
+| `DISCORD_GUILD_ID` | Server ID |
+| `DISCORD_TEXT_CHANNEL_ID` | Channel where members issue commands |
+| `DISCORD_VOICE_CHANNEL_ID` | Voice channel where the stream appears |
+| `DISCORD_STREAMER_ID` | User ID of the dedicated Nitro account |
+
+To copy Discord IDs, enable Developer Mode in **User Settings → Advanced**, then right-click the server, channel or user.
+
+## Playback and cost
+
+Lambda verifies Discord's signature and checks the server and channel. It puts the request on an encrypted FIFO queue and starts the EC2 instance if needed. Allow time for a cold start. MovieBoxPro search uses the signed-in browser. On confirmation the desktop selects the named player window, requests 1080p and 60 fps, then checks Discord's `self_stream` flag before resuming the video. The player favors a 1080p source when available. Source resolution and frame rate can differ from the Discord settings.
+
+One session runs at a time. The worker ends playback on disconnect, completion, a 90-second stall or the six-hour limit. The EC2 host stops after ten idle minutes. The first startup allows 45 minutes for sign-in. Requests can also wake the host while it is stopping.
+
+The default `c6a.xlarge` uses software encoding. In London, 20 running hours cost about **$5.59/month** for compute, public IPv4 and a 20 GiB gp3 disk. The same estimate in Northern Virginia is **$4.76**. These estimates exclude data transfer, ancillary requests, subscriptions and tax. Measure with a viewer to confirm actual audio, resolution and frame rate. [EC2 rates](https://aws.amazon.com/ec2/pricing/on-demand/) · [Public IPv4 rates](https://aws.amazon.com/vpc/pricing/) · [EBS rates](https://aws.amazon.com/ebs/pricing/)
+
+## Verification
+
+Run `CHROME_PATH="/path/to/chrome" npm test` to include browser tests. Without that variable the browser suites skip. The tests use local HTML fixtures, synthetic media, signed test interactions and simulated AWS responses. MovieBoxPro's UI selectors are based on a [community integration](https://github.com/AHcoder23/moviebox-pro-tv/blob/main/tv.js). Changes in either client can require selector updates.
+
+For the first live test, join voice with a second device, confirm a title and check the picture and sound. Use `/stop` and verify that the streamer leaves voice and EC2 stops after the idle interval. The voice-state check confirms Go Live status. Only a receiving device can confirm the delivered stream. [Discord screen sharing](https://support.discord.com/hc/en-us/articles/360040816151-Go-Live-and-Screen-Share)

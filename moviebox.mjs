@@ -1,0 +1,127 @@
+const origin = 'https://www.movieboxpro.app';
+const login = '.login_btn:visible, :text-is("PRIVATE GARDEN"):visible';
+const blocked = '.vip_pay_tips:visible, .no_resource_bg:visible, .not_support_bg:visible';
+
+function titleLink(href) {
+  const url = URL.parse(href);
+  if (!url || url.origin !== origin || url.username || url.password) return null;
+  const match = /^\/(movie|tvshow)\/([1-9]\d*)(?:[-_][^/]*)?\/?$/.exec(url.pathname);
+  if (!match) return null;
+  return {
+    kind: match[1] === 'movie' ? 'movie' : 'series',
+    url: `${origin}/${match[1]}/${match[2]}`,
+  };
+}
+
+async function checkPage(page, expected) {
+  const current = new URL(page.url());
+  const valid = expected.pathname === '/index/search'
+    ? current.origin === origin && current.pathname === expected.pathname
+    : titleLink(current.href)?.url === origin + expected.pathname;
+  if (!valid || current.username || current.password) {
+    throw new Error('Unexpected MovieBoxPro page. Check the browser session.');
+  }
+  if (await page.locator(login).first().isVisible()) {
+    throw new Error('Sign in to MovieBoxPro in the playback browser.');
+  }
+  if (await page.locator(blocked).first().isVisible()) {
+    throw new Error('MovieBoxPro cannot play this selection with the current account and browser.');
+  }
+}
+
+async function open(page, url) {
+  const response = await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  await checkPage(page, url);
+  if (!response?.ok()) throw new Error('MovieBoxPro could not load the page.');
+}
+
+export async function search(page, query) {
+  const url = new URL('/index/search', origin);
+  url.searchParams.set('word', query.trim());
+  await open(page, url);
+  await page.locator(`.search_info, .result, ${login}`).first()
+    .waitFor({ state: 'attached', timeout: 10_000 });
+  await checkPage(page, url);
+
+  const cards = await page.locator('.search_info a[href]:visible, .result a[href]:visible')
+    .evaluateAll(links => links.map(link => {
+      const title = link.title || link.querySelector('[title]')?.title
+        || link.querySelector('.name')?.innerText || link.querySelector('img[alt]')?.alt
+        || link.innerText.split('\n')[0];
+      const year = link.innerText.replace(title, '').match(/\b(?:19|20)\d{2}\b/)?.[0];
+      return { href: link.href, title: title.trim(), year };
+    }));
+  const results = new Map();
+  for (const { href, title, year } of cards) {
+    const link = titleLink(href);
+    if (!link || !title || results.has(link.url)) continue;
+    results.set(link.url, { ...link, title, ...(year && { year }) });
+    if (results.size === 5) break;
+  }
+  return [...results.values()];
+}
+
+async function findVideo(page, url) {
+  const deadline = Date.now() + 20_000;
+  const sources = page.locator('.sidebarbg2 li.play:visible');
+  const fullHD = sources.filter({ hasText: /1080p|full\s*hd|\bfhd\b/i })
+    .or(sources.filter({ has: page.locator('img[src*="ic_choose_fullhd"], img[src*="ic_choose_fhd"]') }))
+    .first();
+  let chosen = false;
+  while (Date.now() < deadline) {
+    await checkPage(page, url);
+    if (!chosen && await sources.first().isVisible()) {
+      const source = await fullHD.isVisible() ? fullHD : sources.first();
+      await source.click({ timeout: 5000 });
+      chosen = true;
+      continue;
+    }
+    for (const frame of page.frames()) {
+      if (URL.parse(frame.url())?.origin !== origin) continue;
+      const video = frame.locator('video:visible').first();
+      if (await video.isVisible()) return video;
+    }
+    await page.waitForTimeout(200);
+  }
+  throw new Error('MovieBoxPro did not show a video player.');
+}
+
+export async function prepare(page, result, { season = 1, episode = 1 } = {}) {
+  const link = titleLink(result.url);
+  if (!link || link.kind !== result.kind) throw new Error('Invalid MovieBoxPro title.');
+  const url = new URL(link.url);
+  let selector = '.start_app';
+  if (link.kind === 'series') {
+    if (![season, episode].every(n => Number.isSafeInteger(n) && n > 0)) {
+      throw new Error('Choose positive season and episode numbers.');
+    }
+    url.searchParams.set('season', season);
+    selector = `.start_app_episode[season="${season}"][episode="${episode}"]`;
+  }
+  await open(page, url);
+  const button = page.locator(`${selector}:visible`).first();
+  await button.waitFor({ timeout: 10_000 });
+  await checkPage(page, url);
+  await button.click({ timeout: 5000 });
+  const video = await findVideo(page, url);
+  await video.evaluate(async player => {
+    player.muted = true;
+    async function playFirstFrame() {
+      await player.play();
+      await new Promise(done => player.requestVideoFrameCallback(done));
+    }
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('MovieBoxPro playback timed out.')), 20_000);
+    });
+    try {
+      await Promise.race([playFirstFrame(), timeout]);
+    } finally {
+      clearTimeout(timer);
+      player.pause();
+    }
+    player.currentTime = 0;
+  });
+  await checkPage(page, url);
+  return video;
+}

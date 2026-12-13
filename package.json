@@ -1,0 +1,20 @@
+{
+  "name": "discord-watchbot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "start": "node worker.mjs",
+    "register": "node --env-file=.env register.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@aws-sdk/client-ec2": "3.1189.0",
+    "@aws-sdk/client-sqs": "3.1189.0",
+    "@aws-sdk/client-ssm": "3.1189.0",
+    "playwright-core": "1.64.1"
+  }
+}
