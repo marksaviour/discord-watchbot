@@ -50,7 +50,7 @@ export function createWatch(host, voiceId) {
       if (!results.length) return { content: 'No matches on MovieBoxPro. Try a different title.' };
       const request = {
         id, results, index: 0, season: options.season ?? 1, episode: options.episode ?? 1,
-        expires: Date.now() + promptLifetime,
+        expires: Date.now() + promptLifetime, previousIds: new Set(),
       };
       pending.set(user, request);
       return prompt(request, voiceId);
@@ -58,12 +58,15 @@ export function createWatch(host, voiceId) {
 
     const [, action, requestId] = data.custom_id.split(':');
     const request = pending.get(user);
+    // A second click can be queued before Discord displays the updated buttons.
+    if (request?.previousIds.has(requestId)) return prompt(request, voiceId);
     if (!request || request.id !== requestId) {
       return { content: 'That selection has expired. Start again with /watch.' };
     }
     if (action === 'next') {
       request.index = (request.index + 1) % request.results.length;
       // Rotate the ID so a delayed click cannot confirm a different title.
+      request.previousIds.add(request.id);
       request.id = id;
       request.expires = Date.now() + promptLifetime;
       return prompt(request, voiceId);

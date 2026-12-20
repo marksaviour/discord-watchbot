@@ -12,19 +12,25 @@ const player = `
   <video muted></video>
   <script>
     const canvas = document.createElement('canvas');
-    const recorder = new MediaRecorder(canvas.captureStream(20));
-    recorder.ondataavailable = event => {
-      document.querySelector('video').src = URL.createObjectURL(event.data);
-    };
-    recorder.start();
+    const recorder = new MediaRecorder(canvas.captureStream(20), { mimeType: 'video/webm;codecs=vp8' });
+    const chunks = [];
     let frame = 0;
     const draw = setInterval(() => {
-      canvas.getContext('2d').fillRect(frame++, 0, 1, 100);
-      if (frame === 12) {
-        clearInterval(draw);
-        recorder.stop();
-      }
+      const context = canvas.getContext('2d');
+      context.fillStyle = frame++ % 2 ? 'blue' : 'green';
+      context.fillRect(0, 0, canvas.width, canvas.height);
     }, 50);
+    // Wait for encoded data so a slow browser cannot hand the player an empty file.
+    recorder.ondataavailable = event => {
+      if (event.data.size) chunks.push(event.data);
+      if (chunks.length >= 2 && recorder.state === 'recording') recorder.stop();
+    };
+    recorder.onstop = () => {
+      clearInterval(draw);
+      const clip = new Blob(chunks, { type: 'video/webm' });
+      document.querySelector('video').src = URL.createObjectURL(clip);
+    };
+    recorder.start(200);
   </script>`;
 
 describe('MovieBoxPro browser UI', { skip: !process.env.CHROME_PATH }, () => {

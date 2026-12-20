@@ -64,21 +64,35 @@ test('responds only to a fresh Discord signature over the original bytes', async
   assert.deepEqual(calls, []);
 });
 
-test('queues exact slash command JSON with FIFO deduplication, then starts a stopped worker', async () => {
-  for (const name of ['watch', 'stop']) {
-    const { handle, calls } = fixture();
-    const event = signed({ ...watch, data: { ...watch.data, name } });
-    const response = await handle({
-      ...event, isBase64Encoded: true, body: Buffer.from(event.body).toString('base64'),
-    });
-    assert.deepEqual(JSON.parse(response.body), { type: 5, data: { flags: 64 } });
-    assert.deepEqual(calls.map(c => c.constructor.name),
-      ['SendMessageCommand', 'DescribeInstancesCommand', 'StartInstancesCommand']);
-    assert.deepEqual(calls[0].input, {
-      QueueUrl: env.QUEUE_URL, MessageBody: event.body, MessageGroupId: 'watchbot',
-      MessageDeduplicationId: watch.id,
-    });
-    assert.deepEqual(calls[2].input, { InstanceIds: [env.INSTANCE_ID] });
+test('queues /watch with FIFO deduplication, then starts a stopped worker', async () => {
+  const { handle, calls } = fixture();
+  const event = signed(watch);
+  const response = await handle({
+    ...event, isBase64Encoded: true, body: Buffer.from(event.body).toString('base64'),
+  });
+  assert.deepEqual(JSON.parse(response.body), { type: 5, data: { flags: 64 } });
+  assert.deepEqual(calls.map(c => c.constructor.name),
+    ['SendMessageCommand', 'DescribeInstancesCommand', 'StartInstancesCommand']);
+  assert.deepEqual(calls[0].input, {
+    QueueUrl: env.QUEUE_URL, MessageBody: event.body, MessageGroupId: 'watchbot',
+    MessageDeduplicationId: watch.id,
+  });
+  assert.deepEqual(calls[2].input, { InstanceIds: [env.INSTANCE_ID] });
+});
+
+test('only a running host receives /stop or a selection from an existing session', async () => {
+  const stop = signed({ ...watch, data: { type: 1, name: 'stop' } });
+  const button = signed({ ...watch, type: 3, data: { component_type: 2, custom_id: `watch:confirm:${watch.id}` } });
+  for (const event of [stop, button]) {
+    for (const state of ['stopped', 'stopping']) {
+      const { handle, calls } = fixture({ state });
+      assert.equal(JSON.parse((await handle(event)).body).type, 4);
+      assert.deepEqual(calls.map(c => c.constructor.name), ['DescribeInstancesCommand']);
+    }
+    const running = fixture({ state: 'running' });
+    const response = await running.handle(event);
+    assert.equal(JSON.parse(response.body).type, event === stop ? 5 : 6);
+    assert.deepEqual(running.calls.map(c => c.constructor.name), ['DescribeInstancesCommand', 'SendMessageCommand']);
   }
 });
 

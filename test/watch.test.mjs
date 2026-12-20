@@ -50,6 +50,17 @@ test('only the requester can confirm the displayed title and episode once', asyn
   assert.equal(bot.active, false);
 });
 
+test('rapid clicks on a previous match preserve the displayed confirmation buttons', async () => {
+  const { bot, events } = setup();
+  await bot.handle(watch);
+  const current = await bot.handle(click('next'));
+  for (const action of ['next', 'confirm', 'cancel']) {
+    assert.deepEqual(await bot.handle({ ...click(action), id: '3' }), current);
+  }
+  assert.deepEqual(events, ['Arrival']);
+  assert.match((await bot.handle(click('confirm', '2'))).content, /Streaming.*The Wire/);
+});
+
 test('a cancelled or expired selection never starts a stream', async t => {
   t.mock.timers.enable({ apis: ['Date'] });
   const { bot, events } = setup();

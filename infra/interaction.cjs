@@ -35,10 +35,15 @@ function explain(content) {
 function createHandler(env, sqs, ec2) {
   const instance = { InstanceIds: [env.INSTANCE_ID] };
 
-  async function wakeWorker(options) {
+  async function workerState(options) {
     const result = await ec2.send(new DescribeInstancesCommand(instance), options);
-    const state = result.Reservations?.[0]?.Instances?.[0]?.State?.Name;
-    if (state === 'stopped') await ec2.send(new StartInstancesCommand(instance), options);
+    return result.Reservations?.[0]?.Instances?.[0]?.State?.Name;
+  }
+
+  async function wakeWorker(options) {
+    if (await workerState(options) === 'stopped') {
+      await ec2.send(new StartInstancesCommand(instance), options);
+    }
   }
 
   return async event => {
@@ -80,7 +85,12 @@ function createHandler(env, sqs, ec2) {
     const remaining = 2300 - Math.max(0, Date.now() - received);
     if (remaining <= 0) return explain('Watchbot is warming up. Try again.');
     const options = { abortSignal: AbortSignal.timeout(remaining) };
+    const newSearch = command && data.name === 'watch';
     try {
+      // Streams and unconfirmed selections live only in the running worker.
+      if (!newSearch && await workerState(options) !== 'running') {
+        return explain(button ? 'That selection has expired. Start again with /watch.' : 'There is no active stream.');
+      }
       await sqs.send(new SendMessageCommand({
         QueueUrl: env.QUEUE_URL,
         MessageGroupId: 'watchbot',
@@ -90,11 +100,13 @@ function createHandler(env, sqs, ec2) {
     } catch {
       return explain('Could not queue your request. Please try again.');
     }
-    try {
-      await wakeWorker(options);
-    } catch {
-      // The request is durable. The scheduled check will retry the wake-up.
-      console.warn('EC2 wake-up deferred to the scheduled queue check.');
+    if (newSearch) {
+      try {
+        await wakeWorker(options);
+      } catch {
+        // The request is durable. The scheduled check will retry the wake-up.
+        console.warn('EC2 wake-up deferred to the scheduled queue check.');
+      }
     }
     return respond(command ? { type: 5, data: { flags: 64 } } : { type: 6 });
   };
