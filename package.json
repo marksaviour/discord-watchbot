@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node worker.mjs",
+    "preview": "node --env-file=.env tools/preview.mjs",
     "register": "node --env-file=.env register.mjs",
     "test": "node --test"
   },

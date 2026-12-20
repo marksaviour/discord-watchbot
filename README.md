@@ -23,6 +23,21 @@ Use `/watch title:Arrival` or `/watch title:The Wire season:2 episode:3` in the 
 
 To copy Discord IDs, enable Developer Mode in **User Settings → Advanced**, then right-click the server, channel or user.
 
+### Test a Discord installation before deployment
+
+After installing the app, set the application ID, server ID, both channel IDs and bot token in `.env`. Run these commands in order.
+
+```sh
+npm run register -- --local-only
+npm run register -- --check
+```
+
+The first command registers `/watch` and `/stop` in the selected server and skips AWS. The second reads the bot identity, server, channels and command definitions from Discord. It makes no changes. Both commands keep the token out of terminal output.
+
+To test the buttons in Discord, leave **Interactions Endpoint URL** empty and run `npm run preview`. For ten minutes the local bot answers privately using two sample titles, **Arrival** and **The Wire**. Try `/watch title:Arrival` and choose **Confirm**. The preview acknowledges the click without opening MovieBoxPro, joining voice or starting EC2. Ctrl+C ends it early.
+
+For playback, complete steps 4 and 5 above, including the endpoint and streaming account sign-ins. Discord sends interactions to [either the Gateway or the endpoint](https://docs.discord.com/developers/interactions/receiving-and-responding#receiving-an-interaction). Once the endpoint is configured, the preview no longer receives commands.
+
 ## Playback and cost
 
 Lambda verifies Discord's signature and checks the server and channel. It puts the request on an encrypted FIFO queue and starts the EC2 instance if needed. Allow time for a cold start. MovieBoxPro search uses the signed-in browser. On confirmation the desktop selects the named player window, requests 1080p and 60 fps, then checks Discord's `self_stream` flag before resuming the video. The player favors a 1080p source when available. Source resolution and frame rate can differ from the Discord settings.
