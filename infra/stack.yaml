@@ -3,8 +3,16 @@ Description: One on-demand Watchbot desktop in a public subnet, administered thr
 Metadata:
   AWSToolsMetrics:
     AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    ref: [infra/README.md]
+    must: [Keep the desktop private. Only enable Discord request handling after account setup.]
 
 Parameters:
+  SetupOnly:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Deploy only the sign-in desktop and management access.
   VpcId:
     Type: AWS::EC2::VPC::Id
   SubnetId:
@@ -25,6 +33,9 @@ Parameters:
   DiscordTextChannelId:
     Type: String
     AllowedPattern: '[0-9]{17,20}'
+
+Conditions:
+  Live: !Equals [!Ref SetupOnly, 'false']
 
 Resources:
   Network:
@@ -112,6 +123,7 @@ Resources:
           Value: !Ref AWS::StackName
 
   Commands:
+    Condition: Live
     Type: AWS::SQS::Queue
     Properties:
       FifoQueue: true
@@ -121,6 +133,7 @@ Resources:
       ReceiveMessageWaitTimeSeconds: 10
 
   WorkerAccess:
+    Condition: Live
     Type: AWS::IAM::Policy
     Properties:
       PolicyName: WatchbotWorker
@@ -139,6 +152,7 @@ Resources:
             Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Host}
 
   ReceiverRole:
+    Condition: Live
     Type: AWS::IAM::Role
     Properties:
       AssumeRolePolicyDocument:
@@ -163,6 +177,7 @@ Resources:
                 Resource: '*'
 
   Receiver:
+    Condition: Live
     Type: AWS::Lambda::Function
     Metadata:
       com.aws.cloudformation.Context:
@@ -188,12 +203,14 @@ Resources:
           __INLINE_INTERACTION_HANDLER__
 
   Endpoint:
+    Condition: Live
     Type: AWS::Lambda::Url
     Properties:
       TargetFunctionArn: !GetAtt Receiver.Arn
       AuthType: NONE
 
   UrlAccess:
+    Condition: Live
     Type: AWS::Lambda::Permission
     Properties:
       FunctionName: !Ref Receiver
@@ -202,6 +219,7 @@ Resources:
       FunctionUrlAuthType: NONE
 
   UrlInvoke:
+    Condition: Live
     Type: AWS::Lambda::Permission
     Properties:
       FunctionName: !Ref Receiver
@@ -210,6 +228,7 @@ Resources:
       InvokedViaFunctionUrl: true
 
   WakeRetry:
+    Condition: Live
     Type: AWS::Events::Rule
     Properties:
       Description: Recheck requests queued while EC2 was stopping
@@ -219,6 +238,7 @@ Resources:
           Arn: !GetAtt Receiver.Arn
 
   RetryPermission:
+    Condition: Live
     Type: AWS::Lambda::Permission
     Properties:
       FunctionName: !Ref Receiver
@@ -228,8 +248,11 @@ Resources:
 
 Outputs:
   QueueUrl:
+    Condition: Live
+    Description: Signed interaction queue for the streaming worker
     Value: !Ref Commands
   InteractionsUrl:
+    Condition: Live
     Description: Set this as the Discord application's Interactions Endpoint URL
     Value: !GetAtt Endpoint.FunctionUrl
   InstanceId:

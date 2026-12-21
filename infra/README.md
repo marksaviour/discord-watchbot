@@ -2,7 +2,15 @@
 
 Use Node.js 22.12 or later, `tar`, AWS CLI v2 and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) on macOS or Linux. Configure the AWS CLI for the account and region you want to bill. Its role needs CloudFormation deployment and IAM role creation permissions, access to the stack's services, EC2 start and describe, SSM Run Command and Session Manager.
 
-## Deploy
+## Sign in before choosing a streaming account
+
+Run `node infra/deploy.mjs --setup` to create the EC2 desktop without enabling live commands. The server and channel IDs, app ID and public verification key must be configured. This step requires no bot token or streaming user ID. It starts EC2 billing and skips the queue, Lambda, public endpoint, schedule and worker permissions. An existing live stack cannot be downgraded with this flag.
+
+Use the printed Session Manager command to open the [private desktop](http://127.0.0.1:6080/vnc.html). Only the operator should have access to the tunnel. A fresh Chromium window opens MovieBoxPro. Use the site's account linking option if available, or sign in directly with Google. Avoid saving passwords. Use Alt+Tab to switch to Discord and sign in with the dedicated account when ready. There is no playback or command handling during setup.
+
+The host powers off 45 minutes after successful setup and again 45 minutes after any subsequent startup in setup mode. To reconnect, start the EC2 instance and reconnect through Session Manager. The encrypted disk stays billable. Stop the instance sooner if you finish early.
+
+## Deploy for playback
 
 1. From the repository root, fill in the Discord IDs and public key in `.env` using [the setup guide](../README.md). Keep passwords and browser profiles on the streaming machine.
 2. Run `node infra/deploy.mjs --render` to inspect the complete template. The deploy script embeds the interaction handler into the Lambda resource.
@@ -13,7 +21,7 @@ The host uses Amazon Linux 2023, Docker and a `c6a.xlarge` CPU instance. Measure
 
 ## Updates and cost
 
-Rerun the deploy command between streams. It builds on EC2 before restarting the container. Systems Manager command history contains the compressed build inputs and public configuration. The script selects only the Docker files, package manifests, entry point, root-level `.mjs` files and the listed Discord settings. Keep credentials out of source files.
+Rerun the deploy command between streams. It builds on EC2 before restarting the container. Systems Manager command history contains the compressed build inputs and public configuration. The script selects only the Docker files, package manifests, entry point, worker runtime modules and the listed Discord settings. Keep credentials out of source files. A successful live installation removes the setup timer and switches to the worker's idle shutdown.
 
 The host accepts no inbound traffic. SSM forwards port 6080 to the unauthenticated desktop on loopback. Restrict session access to trusted operators. Browser sessions persist across stops and application updates in the `watchbot-profile` Docker volume. Replacing the host or deleting the stack erases that volume.
 

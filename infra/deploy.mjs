@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -35,8 +35,7 @@ function describeStack() {
   }
 }
 
-function hostParameters() {
-  const previous = describeStack()?.Parameters ?? [];
+function hostParameters(previous = []) {
   const existing = name => previous.find(p => p.ParameterKey === name)?.ParameterValue;
   const type = process.env.INSTANCE_TYPE || existing('InstanceType') || 'c6a.xlarge';
   const subnetId = process.env.SUBNET_ID || existing('SubnetId');
@@ -53,11 +52,12 @@ function hostParameters() {
   return { InstanceType: type, VpcId: subnet.VpcId, SubnetId: subnet.SubnetId };
 }
 
-function discordConfig() {
+function discordConfig(setupOnly) {
   // The .env file may also contain a bot token for local command registration.
   const env = parseEnv(read('.env'));
   const config = {};
   for (const key of ['GUILD_ID', 'TEXT_CHANNEL_ID', 'VOICE_CHANNEL_ID', 'APPLICATION_ID', 'PUBLIC_KEY', 'STREAMER_ID']) {
+    if (setupOnly && key === 'STREAMER_ID') continue;
     const name = `DISCORD_${key}`;
     const value = env[name];
     const valid = key === 'PUBLIC_KEY' ? /^[0-9a-f]{64}$/i : /^\d{17,20}$/;
@@ -69,20 +69,24 @@ function discordConfig() {
 
 function sourceArchive() {
   const files = ['Dockerfile', '.dockerignore', 'entrypoint.sh', 'package.json', 'package-lock.json',
-    ...readdirSync('.').filter(f => f.endsWith('.mjs'))];
+    'worker.mjs', 'watch.mjs', 'host.mjs', 'discord.mjs', 'moviebox.mjs'];
   for (const file of files) {
     if (!lstatSync(file).isFile()) throw new Error(`Expected a regular file: ${file}`);
   }
-  const archive = execFileSync('tar', ['-czf', '-', '--', ...files], {
+  // Docker's Linux builder cannot restore macOS provenance attributes.
+  const portable = process.platform === 'darwin'
+    ? ['--no-mac-metadata', '--no-xattrs', '--no-acls', '--no-fflags'] : [];
+  const archive = execFileSync('tar', ['--format=ustar', ...portable, '-czf', '-', '--', ...files], {
     env: { ...process.env, COPYFILE_DISABLE: '1' },
   }).toString('base64');
   if (archive.length > 54000) throw new Error('Source bundle too large for one SSM command.');
   return archive;
 }
 
-function deployStack(template, discord) {
+function deployStack(template, discord, setupOnly, previous) {
   const parameters = {
-    ...hostParameters(),
+    ...hostParameters(previous?.Parameters),
+    SetupOnly: String(setupOnly),
     DiscordApplicationId: discord.DISCORD_APPLICATION_ID,
     DiscordPublicKey: discord.DISCORD_PUBLIC_KEY,
     DiscordGuildId: discord.DISCORD_GUILD_ID,
@@ -127,28 +131,56 @@ async function install(id, archive, config) {
     const invocation = result.CommandInvocations[0];
     if (!invocation || ['Pending', 'InProgress', 'Delayed'].includes(invocation.Status)) continue;
     if (invocation.Status === 'Success') return;
-    throw new Error(`Installation ${invocation.Status}: ${invocation.CommandPlugins[0]?.Output}`);
+    throw new Error(`Installation ${invocation.Status}. Check SSM command ${Command.CommandId}.`);
   }
   throw new Error('Check the SSM command status before retrying.');
 }
 
-async function deploy(template) {
-  const discord = discordConfig();
+function stopFailedHost(id) {
+  try {
+    aws('ec2', 'stop-instances', '--instance-ids', id);
+    console.error(`Requested shutdown of ${id} after deployment failed.`);
+  } catch {
+    console.error(`Automatic shutdown failed. Check EC2 and stop ${id} to end compute charges.`);
+  }
+}
+
+async function deploy(template, setupOnly) {
+  const discord = discordConfig(setupOnly);
   const archive = sourceArchive();
-  const { InstanceId, Region, QueueUrl, InteractionsUrl } = deployStack(template, discord);
-  console.log(`Host ${InstanceId} in ${Region}. Discord interactions endpoint ${InteractionsUrl}`);
-  if (!QueueUrl || !InstanceId || !Region) throw new Error('Missing worker outputs in stack.yaml');
-  await startHost(InstanceId);
-  await install(InstanceId, archive, { ...discord, AWS_REGION: Region, QUEUE_URL: QueueUrl, INSTANCE_ID: InstanceId });
-  console.log('Worker started. Run the following command to access the desktop.');
+  const previous = describeStack();
+  const wasSetup = previous?.Parameters?.some(p => p.ParameterKey === 'SetupOnly' && p.ParameterValue === 'true');
+  if (setupOnly && previous && !wasSetup) {
+    throw new Error('This stack already serves live commands. Use the existing desktop for sign-in.');
+  }
+  const { InstanceId, Region, QueueUrl, InteractionsUrl } = deployStack(template, discord, setupOnly, previous);
+  console.log(`Host ${InstanceId} in ${Region}.`);
+  const previousId = previous?.Outputs?.find(o => o.OutputKey === 'InstanceId')?.OutputValue;
+  const newHost = !previous || (previousId && previousId !== InstanceId);
+  try {
+    if (!InstanceId || !Region || (!setupOnly && !QueueUrl)) throw new Error('Missing worker outputs in stack.yaml');
+    const config = { ...discord, AWS_REGION: Region, INSTANCE_ID: InstanceId };
+    if (setupOnly) config.WATCHBOT_SETUP_ONLY = '1';
+    else config.QUEUE_URL = QueueUrl;
+    await startHost(InstanceId);
+    await install(InstanceId, archive, config);
+  } catch (error) {
+    if (InstanceId && (newHost || setupOnly)) stopFailedHost(InstanceId);
+    throw error;
+  }
+  if (!setupOnly) console.log(`Discord interactions endpoint ${InteractionsUrl}`);
+  console.log('Run the following command to access the desktop.');
   console.log(`aws ssm start-session --region ${Region} --target ${InstanceId} --document-name AWS-StartPortForwardingSession --parameters 'portNumber=6080,localPortNumber=6080'`);
 }
 
 try {
   const template = renderTemplate();
-  if (process.argv.length === 2) await deploy(template);
-  else if (process.argv.length === 3 && process.argv[2] === '--render') process.stdout.write(template);
-  else throw new Error('Usage: node infra/deploy.mjs [--render]');
+  const [mode, ...extra] = process.argv.slice(2);
+  if (extra.length || ![undefined, '--setup', '--render'].includes(mode)) {
+    throw new Error('Usage: node infra/deploy.mjs [--setup | --render]');
+  }
+  if (mode === '--render') process.stdout.write(template);
+  else await deploy(template, mode === '--setup');
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

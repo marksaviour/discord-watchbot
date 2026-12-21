@@ -2,7 +2,7 @@ FROM node:24-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates chromium curl dbus-x11 fonts-liberation libasound2 \
-      libgbm1 libgtk-3-0 libnotify4 libnss3 libsecret-1-0 libxtst6 \
+      libgbm1 libgtk-3-0 libnotify4 libnss3 libsecret-1-0 libxtst6 libxkbcommon-x11-0 \
       novnc openbox pulseaudio pulseaudio-utils websockify x11vnc xvfb xdotool \
     && rm -rf /var/lib/apt/lists/*
 
