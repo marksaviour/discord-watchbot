@@ -97,7 +97,7 @@ describe('Discord desktop controls', { skip: !process.env.CHROME_PATH }, () => {
     t.mock.method(console, 'warn', message => warnings.push(message));
     await assert.rejects(controls.share('Watchbot-test'), { shareStage: 'picker' });
     assert.equal(warnings[0], 'Discord share controls wait=controls named=false panel=true unnamed=false ' +
-      'tooltip=false clicked=false dialog=false anyDialog=false.');
+      'tooltip=false clicked=false dialog=false anyDialog=false dialogKind=none.');
     await controls.leave();
   });
 
@@ -109,7 +109,59 @@ describe('Discord desktop controls', { skip: !process.env.CHROME_PATH }, () => {
     t.mock.method(console, 'warn', message => warnings.push(message));
     await assert.rejects(controls.share('Watchbot-test'), { shareStage: 'picker' });
     assert.equal(warnings[0], 'Discord share controls wait=dialog named=true panel=true unnamed=true ' +
-      'tooltip=false clicked=true dialog=false anyDialog=false.');
+      'tooltip=false clicked=true dialog=false anyDialog=false dialogKind=none.');
+    await controls.leave();
+  });
+
+  test('dismisses a delayed call survey before hovering the share icon', async t => {
+    const { controls, page } = await fixture(t, iconControls);
+    await controls.join();
+    await page.evaluate(() => {
+      const survey = document.createElement('dialog');
+      survey.id = 'lateSurvey';
+      survey.innerHTML = '<h2>How did your call go?</h2>' +
+        '<div class="emojiContainer_test"><button onclick="window.unsafe=true">Good</button></div>';
+      document.body.append(survey);
+      setTimeout(() => survey.showModal(), 200);
+    });
+    await controls.share('Watchbot-test');
+    assert.equal(await page.locator('#lateSurvey').evaluate(el => el.open), false);
+    assert.equal(await page.evaluate(() => window.unsafe), undefined);
+    assert.equal(await controls.live(), true);
+    await controls.leave();
+  });
+
+  test('uses an already-open Applications picker without touching the call controls', async t => {
+    const { controls, page } = await fixture(t, iconControls);
+    await controls.join();
+    await page.evaluate(() => {
+      picker.insertAdjacentHTML('afterbegin',
+        '<button role="tab" aria-selected="true">Applications</button>');
+      picker.showModal();
+    });
+    await controls.share('Watchbot-test');
+    assert.equal(await controls.live(), true);
+    assert.equal(await page.evaluate(() => window.hovered?.length ?? 0), 0);
+    assert.equal(await page.evaluate(() => window.unsafe), undefined);
+    await controls.leave();
+  });
+
+  test('leaves an unrelated dialog alone when it blocks share controls', async t => {
+    const { controls, page } = await fixture(t, iconControls);
+    await controls.join();
+    await page.evaluate(() => {
+      const prompt = document.createElement('dialog');
+      prompt.id = 'otherPrompt';
+      prompt.textContent = 'Unrelated prompt';
+      document.body.append(prompt);
+      prompt.showModal();
+    });
+    page.setDefaultTimeout(250);
+    const warnings = [];
+    t.mock.method(console, 'warn', message => warnings.push(message));
+    await assert.rejects(controls.share('Watchbot-test'), { shareStage: 'picker' });
+    assert.equal(await page.locator('#otherPrompt').evaluate(el => el.open), true);
+    assert.match(warnings[0], /dialogKind=other\.$/);
     await controls.leave();
   });
 

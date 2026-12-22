@@ -86,7 +86,12 @@ export function voiceControls(page, { guild, channel }, readState) {
   const server = page.locator(`[data-list-item-id="guildsnav___${guild}"]`);
   const voice = page.locator(`[data-list-item-id="channels___${channel}"]`);
   const dialog = page.getByRole('dialog').last();
+  const visibleDialog = page.getByRole('dialog').filter({ visible: true }).last();
+  const survey = page.getByRole('dialog').filter({
+    hasText: /\bcall\b/i, has: page.locator('[class*="emojiContainer"]'),
+  });
   const tab = dialog.getByRole('tab', { name: /^Applications$/i });
+  const openPickerTab = visibleDialog.getByRole('tab', { name: /^Applications$/i });
   const menu = page.getByRole('menu').first();
   let joined = false;
 
@@ -103,17 +108,28 @@ export function voiceControls(page, { guild, channel }, readState) {
     return state?.channel_id === channel && state.self_stream === true;
   }
 
+  async function dismissCallSurvey() {
+    // Escape acts on the top dialog. Never close an unrelated prompt over it.
+    if (!await visibleDialog.and(survey).isVisible()) return false;
+    await page.keyboard.press('Escape');
+    await survey.waitFor({ state: 'hidden' });
+    return true;
+  }
+
+  async function retryAfterSurvey(action) {
+    try {
+      return await action();
+    } catch (error) {
+      if (error?.name !== 'TimeoutError' || !await dismissCallSurvey()) throw error;
+      return action();
+    }
+  }
+
   async function join() {
     if (await disconnect.isVisible()) throw new Error('The streamer is already in a call.');
     // Discord sometimes asks for feedback after a previous call. Leave the
     // rating and "don't show again" preference untouched.
-    const survey = page.getByRole('dialog').filter({
-      hasText: /\bcall\b/i, has: page.locator('[class*="emojiContainer"]'),
-    });
-    if (await survey.isVisible()) {
-      await page.keyboard.press('Escape');
-      await survey.waitFor({ state: 'hidden' });
-    }
+    await dismissCallSurvey();
     if (!(await voice.isVisible())) await server.click();
     await voice.waitFor();
     // The configured channel ID must be visible in this server.
@@ -135,6 +151,10 @@ export function voiceControls(page, { guild, channel }, readState) {
     let tooltipMatched = false;
     let wait = 'none';
     try {
+      await dismissCallSurvey();
+      // An earlier attempt may have left Discord's application picker open.
+      // Only resume when the visible dialog identifies itself as that picker.
+      if (await openPickerTab.isVisible()) return;
       // Discord can confirm voice state before its call controls finish rendering.
       if (!await named.isVisible()) {
         wait = 'named';
@@ -143,6 +163,8 @@ export function voiceControls(page, { guild, channel }, readState) {
         });
       }
       wait = 'none';
+      await dismissCallSurvey();
+      if (await openPickerTab.isVisible()) return;
       if (!await named.isVisible()) {
         // A named control may appear while the icon fallback is still loading.
         wait = 'controls';
@@ -151,15 +173,21 @@ export function voiceControls(page, { guild, channel }, readState) {
       }
       if (await named.isVisible()) {
         wait = 'named-click';
-        await named.click();
+        await retryAfterSurvey(() => named.click());
         clicked = true;
         wait = 'none';
       } else {
         // Some Discord builds give the icon a description only on hover. Bind
         // the tooltip to its own button so a stale tooltip can't select a neighbor.
         for (const icon of await icons.all()) {
+          if (await openPickerTab.isVisible()) return;
           wait = 'icon-hover';
-          await icon.hover();
+          try {
+            await retryAfterSurvey(() => icon.hover());
+          } catch (error) {
+            if (error?.name === 'TimeoutError' && await openPickerTab.isVisible()) return;
+            throw error;
+          }
           wait = 'none';
           const tooltip = page.getByRole('tooltip').filter({ hasText: shareLabel }).first();
           if (!await tooltip.waitFor({ timeout: 750 }).then(() => true, () => false)) continue;
@@ -169,7 +197,7 @@ export function voiceControls(page, { guild, channel }, readState) {
           const linked = icon.and(panel.locator(`button[aria-describedby=${JSON.stringify(id)}]`));
           if (await linked.isVisible()) {
             wait = 'icon-click';
-            await linked.click();
+            await retryAfterSurvey(() => linked.click());
             clicked = true;
             wait = 'none';
             break;
@@ -193,9 +221,18 @@ export function voiceControls(page, { guild, channel }, readState) {
           visible(named), visible(panel), hasAny(icons), visible(dialog),
           hasAny(page.getByRole('dialog').filter({ visible: true })),
         ]);
+      let dialogKind = 'none';
+      if (await visibleDialog.isVisible()) {
+        if (await visibleDialog.and(survey).isVisible()) dialogKind = 'survey';
+        else if (await openPickerTab.isVisible() ||
+                 await visibleDialog.getByText(/^Applications$/i).isVisible() ||
+                 await visibleDialog.getByRole('button', { name: /^Go Live$/i }).isVisible()) {
+          dialogKind = 'picker';
+        } else dialogKind = 'other';
+      }
       console.warn(`Discord share controls wait=${wait} named=${namedVisible} panel=${panelVisible} ` +
         `unnamed=${unnamedVisible} tooltip=${tooltipMatched} clicked=${clicked} ` +
-        `dialog=${dialogVisible} anyDialog=${anyDialogVisible}.`);
+        `dialog=${dialogVisible} anyDialog=${anyDialogVisible} dialogKind=${dialogKind}.`);
       throw error;
     }
   }
