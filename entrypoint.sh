@@ -2,6 +2,15 @@
 set -euo pipefail
 umask 077
 mkdir -p "$XDG_CONFIG_HOME"
+# The container keeps /tmp across EC2 stops, but process IDs get reused.
+# Only clear our own display lock if Xvfb is gone and the display is offline.
+if [[ "$DISPLAY" == :99 && -O /tmp/.X99-lock && -f /tmp/.X99-lock && ! -L /tmp/.X99-lock ]] &&
+   ! xdotool getdisplaygeometry >/dev/null 2>&1; then
+  read -r owner < /tmp/.X99-lock || true
+  if [[ "${owner:-}" =~ ^[0-9]+$ ]] && ! grep -qsx Xvfb "/proc/$owner/comm"; then
+    unlink /tmp/.X99-lock
+  fi
+fi
 Xvfb "$DISPLAY" -screen 0 1920x1080x24 -nolisten tcp -noreset &
 for attempt in {1..50}; do
   if xdotool getdisplaygeometry >/dev/null 2>&1; then break; fi
