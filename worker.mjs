@@ -30,7 +30,11 @@ async function reply({ token }, response) {
       body: JSON.stringify({ components: [], ...response, allowed_mentions: { parse: [] } }),
       signal: AbortSignal.timeout(8000),
     }).catch(() => null);
-    if (result?.ok) return;
+    if (result?.ok) {
+      if (response.components?.length) console.log('Delivered a private title selection.');
+      else if (response.content?.startsWith('No matches on MovieBoxPro.')) console.log('Delivered an empty search result.');
+      return;
+    }
     // The queue may deliver before Discord has processed the initial defer.
     if (result && result.status < 500 && ![404, 429].includes(result.status)) break;
     const retry = Number(result?.headers.get('retry-after'));
@@ -82,6 +86,28 @@ async function run() {
       !queue || !instance) throw new Error('Missing worker configuration.');
   host = await launchHost({ application, guild, channel, streamer });
   writeFileSync(setup, '');
+  // One opt-in search per container. Separate state prevents any diagnostic
+  // selection from being confirmed by a Discord user, even on a retry.
+  const checked = '/tmp/watchbot-search-checked';
+  if (process.env.WATCHBOT_CHECK_SEARCH === '1' && !existsSync(checked)) {
+    writeFileSync(checked, '', { flag: 'wx' });
+    try {
+      const probe = createWatch({ search: host.search }, channel);
+      const result = await probe.handle({
+        id: 'check', member: { user: { id: 'check' } },
+        data: { name: 'watch', options: [{ name: 'title', value: 'Arrival' }] },
+      });
+      if (!result.components?.length) console.warn('Search check: no titles returned.');
+      else if (/\*\*Arrival\*\*(?: \(2016\))? · Film/i.test(result.content)) {
+        console.log('Search check: Arrival film confirmation ready.');
+      } else console.warn('Search check: a different title was returned first.');
+    } catch (error) {
+      const reason = error.message.startsWith('Sign in to MovieBoxPro') ? 'sign-in required'
+        : error.message.startsWith('Unexpected MovieBoxPro') ? 'unexpected page'
+        : error.name === 'TimeoutError' ? 'timed out' : 'failed';
+      console.warn('Search check: ' + reason + '.');
+    }
+  }
   watch = createWatch(host, channel);
   console.log('Waiting for watch commands.');
   while (!quitting && !host.faulted && (watch.active || Date.now() < deadline)) {

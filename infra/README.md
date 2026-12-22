@@ -19,6 +19,8 @@ The host powers off 45 minutes after successful setup and again 45 minutes after
 
 The host uses Amazon Linux 2023, Docker and a `c6a.xlarge` CPU instance. Measure actual playback with a viewer before reducing the size. To try a smaller machine between streams, run `INSTANCE_TYPE=c6a.large node infra/deploy.mjs`. A resize can restart the host. Performance depends on the media, client, and connection.
 
+After signing in, use `WATCHBOT_CHECK_SEARCH=1 node infra/deploy.mjs` to check the real MovieBoxPro catalog during installation. It runs one **Arrival** search per newly installed container through the same title handler used by `/watch`. The check has no Discord recipient, voice controls or playback capability. Its `Search check` log line reports the outcome without printing private links. Separately test a slash command in Discord to verify message delivery. If a channel has been recreated, update its ID in `.env` and redeploy.
+
 ## Updates and cost
 
 Rerun the deploy command between streams. It builds on EC2 before restarting the container. Systems Manager command history contains the compressed build inputs and public configuration. The script selects only the Docker files, package manifests, entry point, worker runtime modules and the listed Discord settings. Keep credentials out of source files. A successful live installation removes the setup timer and switches to the worker's idle shutdown.

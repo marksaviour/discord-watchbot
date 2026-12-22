@@ -161,7 +161,10 @@ async function deploy(template, setupOnly) {
     if (!InstanceId || !Region || (!setupOnly && !QueueUrl)) throw new Error('Missing worker outputs in stack.yaml');
     const config = { ...discord, AWS_REGION: Region, INSTANCE_ID: InstanceId };
     if (setupOnly) config.WATCHBOT_SETUP_ONLY = '1';
-    else config.QUEUE_URL = QueueUrl;
+    else {
+      config.QUEUE_URL = QueueUrl;
+      if (process.env.WATCHBOT_CHECK_SEARCH === '1') config.WATCHBOT_CHECK_SEARCH = '1';
+    }
     await startHost(InstanceId);
     await install(InstanceId, archive, config);
   } catch (error) {
