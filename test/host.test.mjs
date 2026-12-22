@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import { SSMClient } from '@aws-sdk/client-ssm';
-import { createHost } from '../host.mjs';
+import { chromium } from 'playwright-core';
+import { createHost, focusVideo } from '../host.mjs';
 import { watchErrorReply } from '../watch.mjs';
 
 test('a missing voice credential stops confirmation before touching the player or call', async t => {
@@ -24,4 +25,53 @@ test('a missing voice credential stops confirmation before touching the player o
   assert.deepEqual(warn.mock.calls.map(call => call.arguments), [['Stream setup stopped at voice credential lookup.']]);
   assert.equal(bringToFront.mock.callCount(), 0);
   assert.equal(await host.isPlaying(), false);
+});
+
+describe('Player window on the 1080p host', { skip: !process.env.CHROME_PATH }, () => {
+  let browser;
+  before(async () => {
+    browser = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+  });
+  after(async () => browser?.close());
+
+  // Headless Chrome on macOS denies native fullscreen. Model the fullscreen
+  // elements only, leaving viewport sizes and pixel ratios to the browser.
+  async function setUpVideo(page, embedded = false) {
+    await page.setContent(embedded
+      ? '<iframe allowfullscreen srcdoc="<video muted></video>"></iframe>'
+      : '<video muted></video>');
+    const video = (embedded ? page.frameLocator('iframe') : page).locator('video');
+    await video.evaluate(v => {
+      v.requestFullscreen = async () => {
+        Object.defineProperty(document, 'fullscreenElement', { value: v });
+        if (window.frameElement) {
+          Object.defineProperty(parent.document, 'fullscreenElement', { value: window.frameElement });
+        }
+      };
+    });
+    return video;
+  }
+
+  for (const [width, height, scale, embedded] of [
+    [2133, 1200, 0.9, false], // Saved MovieBoxPro zoom on EC2
+    [1920, 1080, 1, true],
+    [1536, 864, 1.25, false],
+  ]) {
+    test(`accepts a fullscreen ${embedded ? 'embedded' : 'direct'} player at ${scale * 100}% zoom`, async t => {
+      const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
+      t.after(() => page.close());
+      const video = await setUpVideo(page, embedded);
+      const title = await focusVideo(page, video);
+      assert.match(title, /^Watchbot-/);
+      assert.equal(await page.title(), title);
+      assert.equal(await video.evaluate(v => document.fullscreenElement === v && v.paused), true);
+    });
+  }
+
+  test('rejects a smaller fullscreen window even when a video is present', async t => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    t.after(() => page.close());
+    const video = await setUpVideo(page);
+    await assert.rejects(focusVideo(page, video), { name: 'TimeoutError' });
+  });
 });

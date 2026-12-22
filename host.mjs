@@ -26,7 +26,16 @@ export async function focusVideo(page, video) {
     await player.requestFullscreen();
     if (document.fullscreenElement !== player) throw new Error('Fullscreen failed.');
   });
-  await page.waitForFunction(() => innerWidth === 1920 && innerHeight === 1080, null, { timeout: 4000 });
+  // Chromium reports the viewport in CSS pixels. At 90% site zoom a 1920×1080
+  // window is 2133×1200. Round the expected size to whole CSS pixels.
+  await page.waitForFunction(() => {
+    return !!document.fullscreenElement &&
+      innerWidth === Math.round(1920 / devicePixelRatio) &&
+      innerHeight === Math.round(1080 / devicePixelRatio);
+  }, null, { timeout: 4000 });
+  // In an embedded player the top document's fullscreen element is the iframe.
+  const ready = await video.evaluate(player => document.fullscreenElement === player && player.paused);
+  if (!ready) throw new Error('The paused player left fullscreen.');
   return title;
 }
 

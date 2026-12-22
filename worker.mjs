@@ -21,14 +21,14 @@ let quitting = false;
 let host;
 let watch;
 
-async function reply({ token }, response) {
+async function reply({ token }, response, signal) {
   const url = `https://discord.com/api/v10/webhooks/${application}/${encodeURIComponent(token)}/messages/@original`;
   for (let attempt = 0; attempt < 4; attempt++) {
     const result = await fetch(url, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ components: [], ...response, allowed_mentions: { parse: [] } }),
-      signal: AbortSignal.timeout(8000),
+      signal: signal ?? AbortSignal.timeout(8000),
     }).catch(() => null);
     if (result?.ok) {
       if (response.components?.length) console.log('Delivered a private title selection.');
@@ -38,7 +38,7 @@ async function reply({ token }, response) {
     // The queue may deliver before Discord has processed the initial defer.
     if (result && result.status < 500 && ![404, 429].includes(result.status)) break;
     const retry = Number(result?.headers.get('retry-after'));
-    await sleep(retry ? Math.min(10_000, retry * 1000) : 350 * 2 ** attempt);
+    await sleep(retry ? Math.min(10_000, retry * 1000) : 350 * 2 ** attempt, undefined, { signal });
   }
   console.warn('Could not deliver the private Discord response.');
 }
@@ -49,7 +49,9 @@ async function processMessage(message) {
       interaction.channel_id !== textChannel || !interaction.member?.user?.id) return;
   let response;
   try {
-    response = await watch.handle(interaction);
+    // The progress edit has one shared deadline for requests and retry delays.
+    response = await watch.handle(interaction, update =>
+      reply(interaction, update, AbortSignal.timeout(2000)));
   } catch (error) {
     // Browser errors can include private session URLs. Keep them out of chat and logs.
     const activity = interaction.data.name === 'watch' ? 'title search' : 'stream setup';

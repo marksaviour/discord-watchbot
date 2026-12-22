@@ -34,7 +34,7 @@ export function createWatch(host, voiceId) {
   const pending = new Map();
   let owner;
 
-  async function handle(interaction) {
+  async function handle(interaction, onPreparing) {
     const { data, member, id } = interaction;
     const user = member.user.id;
     for (const [key, request] of pending) {
@@ -81,6 +81,17 @@ export function createWatch(host, voiceId) {
     }
     pending.delete(user);
     if (action !== 'confirm') return { content: 'Selection cancelled.' };
+    // Finish this edit before starting playback so it cannot overwrite the final reply.
+    if (onPreparing) {
+      try {
+        await onPreparing({
+          content: `Preparing your stream in <#${voiceId}>…\n${describe(request)}`,
+          components: [],
+        });
+      } catch {
+        console.warn('Could not deliver the private stream progress update.');
+      }
+    }
     const result = await host.start(request.results[request.index], {
       season: request.season, episode: request.episode,
     });

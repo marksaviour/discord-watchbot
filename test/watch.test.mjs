@@ -51,6 +51,47 @@ test('unrelated errors and search failures keep generic replies', () => {
   }
 });
 
+test('only a valid confirmation clears the buttons and delivers progress before playback', async () => {
+  const { bot, events } = setup();
+  const updates = [];
+  const delivery = Promise.withResolvers();
+  const progress = update => {
+    updates.push(update);
+    return delivery.promise;
+  };
+  await bot.handle(watch, progress);
+  await bot.handle(click('next'), progress);
+  await bot.handle(click('confirm'), progress);
+  await bot.handle({ ...click('confirm', '2'), member: other }, progress);
+  assert.deepEqual(updates, []);
+
+  const result = bot.handle(click('confirm', '2'), progress);
+  assert.equal(updates.length, 1);
+  assert.match(updates[0].content, /Preparing your stream in <#voice>.*\n.*The Wire.*S1 E3/);
+  assert.deepEqual(updates[0].components, []);
+  assert.deepEqual(events, ['Arrival']);
+  delivery.resolve();
+  assert.match((await result).content, /Streaming.*The Wire/);
+  await bot.handle(click('confirm', '2'), progress);
+  assert.equal(updates.length, 1);
+});
+
+test('a failed progress edit neither interrupts setup nor hides the final error', async t => {
+  const { bot, host } = setup();
+  const warnings = [];
+  t.mock.method(console, 'warn', line => warnings.push(line));
+  const progress = async () => { throw new Error('private webhook URL'); };
+  await bot.handle(watch);
+  assert.match((await bot.handle(click('confirm'), progress)).content, /Streaming.*Arrival/);
+  await bot.stop();
+  host.start = async () => { throw new Error('Playback unavailable'); };
+  await bot.handle(watch);
+  await assert.rejects(bot.handle(click('confirm'), progress), /Playback unavailable/);
+  assert.equal(bot.active, false);
+  assert.equal(warnings.length, 2);
+  assert.doesNotMatch(warnings.join(' '), /private webhook URL/);
+});
+
 test('only the requester can confirm the displayed title and episode once', async () => {
   const { bot, events } = setup();
   assert.match((await bot.handle(watch)).content, /Arrival.*2016/);
