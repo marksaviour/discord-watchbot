@@ -22,7 +22,7 @@ function prompt(request, voiceId) {
   };
 }
 
-const controlId = /^watch:(pause|play|skip|double|normal|stop):(\d{17,20})$/;
+const controlId = /^watch:(pause|play|back|skip|double|normal|stop):(\d{17,20})$/;
 
 export function isPlaybackControl(data) {
   return controlId.test(data?.custom_id);
@@ -45,19 +45,19 @@ function controlsLink(stream, { guild_id, channel_id }) {
 function panel(stream, voiceId, ended) {
   const { title, paused, rate, time, sessionId } = stream;
   if (ended) return { content: `${title}\nStream ended.`, components: [] };
-  const actions = [
-    ['pause', 'Pause', 2], ['play', 'Play', 3], ['skip', 'Skip 15s', 2],
-    rate === 2 ? ['normal', '1×', 1] : ['double', '2×', 1], ['stop', 'Stop', 4],
+  const rows = [
+    [['pause', 'Pause', 2], ['play', 'Play', 3], ['back', 'Back 15s', 2], ['skip', 'Skip 15s', 2]],
+    [rate === 2 ? ['normal', '1×', 1] : ['double', '2×', 1], ['stop', 'Stop', 4]],
   ];
   const state = paused ? `Paused at ${timestamp(time)}` : 'Playing';
   return {
     content: `${title}\n${state} in <#${voiceId}> · ${rate}× · ${stream.setting}`,
-    components: [{
+    components: rows.map(actions => ({
       type: 1,
       components: actions.map(([action, label, style]) => ({
         type: 2, label, style, custom_id: `watch:${action}:${sessionId}`,
       })),
-    }],
+    })),
   };
 }
 
@@ -126,7 +126,7 @@ export function createWatch(host, voiceId, sendPanel) {
       return { content: 'That stream has ended. Use the controls on the current stream.' };
     }
     // The FIFO queue can redeliver a click if the acknowledgement failed.
-    // In particular, never seek forward twice for the same interaction.
+    // Never seek twice for the same interaction.
     if (stream.handled.has(interaction.id)) return { content: 'Already applied.' };
     if (action === 'stop') {
       await stop();

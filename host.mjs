@@ -131,7 +131,7 @@ export function createHost(page, getDesktop, config) {
   async function control(action) {
     if (!await liveSession()) throw new Error('No active stream.');
     const status = await controlPlayback(page, player, title, action);
-    if (action === 'play' || status.time > position) lastProgress = Date.now();
+    if (action === 'play' || status.time !== position) lastProgress = Date.now();
     position = status.time;
     return status;
   }

@@ -115,7 +115,7 @@ test('only supported components defer an update to the existing prompt', async (
 });
 
 test('shared playback controls queue each click and defer a private reply for the member', async () => {
-  for (const action of ['pause', 'play', 'skip', 'double', 'normal', 'stop']) {
+  for (const action of ['pause', 'play', 'back', 'skip', 'double', 'normal', 'stop']) {
     const { handle, calls } = fixture({ state: 'running' });
     const data = { component_type: 2, custom_id: `watch:${action}:${watch.id}` };
     const event = signed({ ...control, data });

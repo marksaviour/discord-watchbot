@@ -141,8 +141,16 @@ describe('Player window on the 1080p host', { skip: !process.env.CHROME_PATH }, 
     t.mock.timers.tick(100_000);
     assert.equal(await host.isPlaying(), true);
     assert.deepEqual(await host.control('double'), { paused: true, rate: 2, time: 0 });
+    await page.locator('video').evaluate(video => { video.currentTime = 7; });
+    assert.deepEqual(await host.control('back'), { paused: true, rate: 2, time: 0 });
     assert.deepEqual(await host.control('skip'), { paused: true, rate: 2, time: 15 });
     assert.deepEqual(await host.control('play'), { paused: false, rate: 2, time: 15 });
+    await host.control('skip');
+    // Rewinding during a stall gives the new position time to buffer.
+    t.mock.timers.tick(89_000);
+    assert.deepEqual(await host.control('back'), { paused: false, rate: 2, time: 15 });
+    t.mock.timers.tick(2_000);
+    assert.equal(await host.isPlaying(), true);
     assert.deepEqual(await host.control('normal'), { paused: false, rate: 1, time: 15 });
     assert.deepEqual(await host.control('skip'), { paused: false, rate: 1, time: 30 });
     await host.control('pause');

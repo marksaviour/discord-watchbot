@@ -8,7 +8,7 @@ const film = { kind: 'movie', title: 'Arrival', year: '2016' };
 
 function buttonId(panel, action) {
   const customId = `watch:${action}:${panel.sessionId}`;
-  assert.ok(panel.body.components[0].components.some(button => button.custom_id === customId), customId);
+  assert.ok(panel.body.components.some(row => row.components.some(button => button.custom_id === customId)), customId);
   return customId;
 }
 
@@ -30,6 +30,7 @@ function fixture() {
       if (action === 'play') playback.paused = false;
       if (action === 'double') playback.rate = 2;
       if (action === 'normal') playback.rate = 1;
+      if (action === 'back') playback.time = Math.max(0, playback.time - 15);
       if (action === 'skip') playback.time += 15;
       return { ...playback };
     },
@@ -84,7 +85,7 @@ test('only a successful private confirmation publishes the shared controls', asy
   assert.equal(panels[0].messageId, undefined);
   assert.equal(panels[0].sessionId, confirm.id);
   assert.match(panels[0].body.content, /Arrival/);
-  for (const action of ['pause', 'play', 'skip', 'double', 'stop']) buttonId(panels[0], action);
+  for (const action of ['pause', 'play', 'back', 'skip', 'double', 'stop']) buttonId(panels[0], action);
 });
 
 test('a failed stream start leaves the shared channel clear', async () => {
@@ -95,7 +96,7 @@ test('a failed stream start leaves the shared channel clear', async () => {
   assert.equal(bot.active, false);
 });
 
-test('a later /watch links a second member to the current five-button panel', async () => {
+test('a later /watch links a second member to the current shared panel', async () => {
   const { bot, panels, start } = fixture();
   const first = await start();
   const result = await bot.handle({
@@ -104,7 +105,9 @@ test('a later /watch links a second member to the current five-button panel', as
   });
   assert.ok(result.content.includes(`https://discord.com/channels/888888888888888888/777777777777777777/${first.id}`));
   assert.equal(panels.length, 1);
-  assert.deepEqual(first.body.components[0].components.map(b => b.label), ['Pause', 'Play', 'Skip 15s', '2×', 'Stop']);
+  assert.deepEqual(first.body.components.map(row => row.components.map(b => b.label)), [
+    ['Pause', 'Play', 'Back 15s', 'Skip 15s'], ['2×', 'Stop'],
+  ]);
 });
 
 test('another member can toggle playback and speed on the same panel', async () => {
@@ -136,6 +139,21 @@ test('redelivery of a skip advances once while a new click advances again', asyn
   await bot.handle(click('skip'));
   assert.match(panels.at(-1).body.content, /00:30/);
   assert.deepEqual(actions, ['start', 'pause', 'skip', 'skip']);
+});
+
+test('another member can rewind a paused stream once per click at double speed', async () => {
+  const { bot, actions, panels, start, click } = fixture();
+  const first = await start();
+  for (const action of ['pause', 'double', 'skip', 'skip']) await bot.handle(click(action));
+  const back = click('back');
+  const reply = await bot.handle(back);
+  assert.match(reply.content, /Paused at 00:15 · 2×/);
+  await bot.handle(structuredClone(back));
+  assert.equal(panels.at(-1).messageId, first.id);
+  assert.match(panels.at(-1).body.content, /Paused at 00:15/);
+  await bot.handle(click('back'));
+  assert.match(panels.at(-1).body.content, /Paused at 00:00/);
+  assert.deepEqual(actions, ['start', 'pause', 'double', 'skip', 'skip', 'back', 'back']);
 });
 
 test('both the confirmation ID and panel message ID must match the running stream', async () => {

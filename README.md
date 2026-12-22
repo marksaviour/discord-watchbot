@@ -8,6 +8,7 @@ Once playback starts, Watchbot posts the confirmed title and one shared control 
 | --- | --- |
 | Pause | Holds the current position until Play. The active stream keeps EC2 running. |
 | Play | Resumes from the current position at the selected speed. |
+| Back 15s | Rewinds 15 seconds or to the start, even while paused. |
 | Skip 15s | Advances up to 15 seconds, even while paused. |
 | 2× / 1× | Switches between double and normal speed. The button shows the available action. |
 | Stop | Ends the stream for everyone, leaves voice and removes the controls. |

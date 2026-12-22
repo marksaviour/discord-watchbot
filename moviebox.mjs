@@ -207,9 +207,14 @@ export async function controlPlayback(page, player, result, action) {
         }
         break;
       }
+      case 'back':
       case 'skip': {
         const { duration, currentTime } = video;
         if (!Number.isFinite(duration) || duration <= 0) throw new Error('Cannot seek this title.');
+        if (action === 'back') {
+          video.currentTime = Math.max(0, currentTime - 15);
+          break;
+        }
         // Stay just before the end so skipping a paused title does not end the stream.
         const last = Math.max(currentTime, duration - 0.1);
         video.currentTime = Math.min(currentTime + 15, last);

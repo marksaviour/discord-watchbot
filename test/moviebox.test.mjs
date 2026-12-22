@@ -121,6 +121,7 @@ describe('MovieBoxPro browser UI', { skip: !process.env.CHROME_PATH }, () => {
     const video = await livePlayer();
     const control = action => controlPlayback(page, video, movie, action);
     await assert.rejects(control('skip'), /Cannot seek/);
+    await assert.rejects(control('back'), /Cannot seek/);
     assert.equal((await control('pause')).paused, true);
     assert.equal(await recoverPlayback(page, video, movie), false);
     await video.evaluate(v => v.play().catch(() => {}));

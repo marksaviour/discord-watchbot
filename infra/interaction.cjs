@@ -80,7 +80,7 @@ function createHandler(env, sqs, ec2) {
     const command = type === 2 && data?.type === 1 && ['watch', 'stop'].includes(data.name);
     const button = type === 3 && data?.component_type === 2 && typeof data.custom_id === 'string';
     const selection = button && /^watch:(confirm|cancel|next):\d{17,20}$/.test(data.custom_id);
-    const control = button && /^watch:(pause|play|skip|double|normal|stop):\d{17,20}$/.test(data.custom_id)
+    const control = button && /^watch:(pause|play|back|skip|double|normal|stop):\d{17,20}$/.test(data.custom_id)
       && isSnowflake(member?.user?.id) && isSnowflake(message?.id)
       && message.author?.id === env.APPLICATION_ID;
     if ((!command && !selection && !control) || !isSnowflake(id) || !interaction.token) {
