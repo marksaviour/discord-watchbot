@@ -2,7 +2,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { EC2Client, StopInstancesCommand } from '@aws-sdk/client-ec2';
 import { DeleteMessageCommand, ReceiveMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
-import { createWatch } from './watch.mjs';
+import { createWatch, watchErrorReply } from './watch.mjs';
 import { launchHost } from './host.mjs';
 
 const {
@@ -54,7 +54,7 @@ async function processMessage(message) {
     // Browser errors can include private session URLs. Keep them out of chat and logs.
     const activity = interaction.data.name === 'watch' ? 'title search' : 'stream setup';
     console.warn(`Failed during ${activity} (${error.name}).`);
-    response = { content: `Could not complete ${activity}. Check MovieBoxPro and Discord sign-in, the chosen episode, voice permissions and Nitro settings on the host.` };
+    response = watchErrorReply(interaction.data, error.name);
   }
   await reply(interaction, response);
 }

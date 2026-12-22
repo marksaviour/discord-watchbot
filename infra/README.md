@@ -16,6 +16,7 @@ The host powers off 45 minutes after successful setup and again 45 minutes after
 2. Run `node infra/deploy.mjs --render` to inspect the complete template. The deploy script embeds the interaction handler into the Lambda resource.
 3. Run `node infra/deploy.mjs` to create or update the **discord-watchbot** stack and start the host. This starts AWS billing. The default uses an available public subnet in the default VPC. To choose one explicitly, run `SUBNET_ID=subnet-0123456789abcdef0 node infra/deploy.mjs` with your subnet ID and a route to an internet gateway.
 4. Copy the printed interactions endpoint to the Discord application. Run the printed Session Manager command and leave that terminal open. Go to [the local desktop](http://127.0.0.1:6080/vnc.html), choose **Connect**, and sign into both sites. Close the tunnel with Ctrl+C when you're done.
+5. If you only registered the commands locally, follow [the credential setup instructions](#search-works-but-confirmation-fails) before confirming your first stream.
 
 The host uses Amazon Linux 2023, Docker and a `c6a.xlarge` CPU instance. Measure actual playback with a viewer before reducing the size. To try a smaller machine between streams, run `INSTANCE_TYPE=c6a.large node infra/deploy.mjs`. A resize can restart the host. Performance depends on the media, client, and connection.
 
@@ -38,5 +39,13 @@ For manual recovery, replace `i-EXAMPLE` with the printed instance ID and use th
 | Reconnect once SSM comes online | `aws ssm start-session --target i-EXAMPLE --document-name AWS-StartPortForwardingSession --parameters 'portNumber=6080,localPortNumber=6080'` |
 
 The account sign-ins persist on the encrypted disk. The desktop container runs as a non-root user with Chromium and Electron's internal sandbox disabled. Restrict the instance to this workload. Keep the SSM tunnel private and close it after login.
+
+### Search works but confirmation fails
+
+If the worker logs `Failed during stream setup (ParameterNotFound)`, check the bot credential in the stack's region. Search uses the signed-in MovieBoxPro profile. Confirmation separately reads the encrypted Watchbot token to check Discord voice state. Registering with `--local-only` leaves the token on the local machine.
+
+With the operator's approval, run `npm run register` using the AWS account and region of this stack. It updates the guild commands and writes the local bot token to Parameter Store. The worker reads the token on each new confirmation, so no restart is needed. Use a fresh `/watch` request because the failed confirmation has already consumed the previous selection.
+
+## Retire the deployment
 
 To retire the deployment and discard the saved sessions, delete the **discord-watchbot** stack in CloudFormation. The bot token created during registration is separate. Remove its SecureString from Parameter Store when retiring the app.

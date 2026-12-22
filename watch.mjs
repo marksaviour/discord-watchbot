@@ -22,6 +22,14 @@ function prompt(request, voiceId) {
   };
 }
 
+export function watchErrorReply(data, errorName) {
+  if (data.custom_id?.startsWith('watch:confirm:') && errorName === 'ParameterNotFound') {
+    return { content: 'The bot’s streaming credential is missing. A server administrator must configure it before you can stream.' };
+  }
+  const activity = data.name === 'watch' ? 'title search' : 'stream setup';
+  return { content: `Could not complete ${activity}. Please try again or ask a server administrator for help.` };
+}
+
 export function createWatch(host, voiceId) {
   const pending = new Map();
   let owner;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createWatch } from '../watch.mjs';
+import { createWatch, watchErrorReply } from '../watch.mjs';
 
 const film = { kind: 'movie', title: 'Arrival', year: '2016' };
 const series = { kind: 'series', title: 'The Wire' };
@@ -32,6 +32,24 @@ function setup() {
   };
   return { bot: createWatch(host, 'voice'), events, host };
 }
+
+test('a missing streaming credential on confirmation directs the user to a server administrator', () => {
+  const data = click('confirm', '123456789012345678').data;
+  const { content } = watchErrorReply(data, 'ParameterNotFound');
+  assert.match(content, /streaming credential is missing/);
+  assert.match(content, /server administrator must configure it/);
+  assert.doesNotMatch(content, /\d|ParameterNotFound|token|password|sign.in/i);
+});
+
+test('unrelated errors and search failures keep generic replies', () => {
+  const stream = watchErrorReply(click('confirm').data, 'AccessDeniedException');
+  const search = watchErrorReply(watch.data, 'ParameterNotFound');
+  assert.match(stream.content, /Could not complete stream setup/);
+  assert.match(search.content, /Could not complete title search/);
+  for (const { content } of [stream, search]) {
+    assert.doesNotMatch(content, /credential|AccessDenied|ParameterNotFound|token|password|sign.in/i);
+  }
+});
 
 test('only the requester can confirm the displayed title and episode once', async () => {
   const { bot, events } = setup();

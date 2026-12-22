@@ -64,21 +64,29 @@ export function createHost(page, getDesktop, config) {
   }
 
   async function start(result, selection) {
-    const desktop = getDesktop();
-    if (!desktop || !desktop.url().startsWith('https://discord.com/channels/')) {
-      throw new Error('Sign in to the Discord desktop client.');
-    }
-    call = voiceControls(desktop, config, await voiceReader(config));
+    // Log only fixed stage names. Browser exceptions can contain private URLs.
+    let stage = 'Discord sign-in';
     try {
+      const desktop = getDesktop();
+      if (!desktop || !desktop.url().startsWith('https://discord.com/channels/')) {
+        throw new Error('Sign in to the Discord desktop client.');
+      }
+      stage = 'voice credential lookup';
+      call = voiceControls(desktop, config, await voiceReader(config));
+      stage = 'MovieBoxPro player preparation';
       await page.bringToFront();
       player = await prepare(page, result, selection);
       if (page.context().pages().length !== 1) throw new Error('Close extra browser tabs.');
+      stage = 'fullscreen setup';
       page.context().on('page', closePopup);
       await page.route('**/*', allowMediaOnly);
       const title = await focusVideo(page, player);
+      stage = 'voice connection';
       await desktop.bringToFront();
       await call.join();
+      stage = 'screen sharing';
       await call.share(title);
+      stage = 'playback';
       await page.bringToFront();
       const size = await player.evaluate(async video => {
         if (document.fullscreenElement !== video) throw new Error('Lost fullscreen.');
@@ -91,6 +99,7 @@ export function createHost(page, getDesktop, config) {
       started = lastProgress = Date.now();
       return size;
     } catch (error) {
+      console.warn(`Stream setup stopped at ${stage}.`);
       await stop();
       throw error;
     }
