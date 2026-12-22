@@ -138,6 +138,91 @@ describe('Discord desktop controls', { skip: !process.env.CHROME_PATH }, () => {
     });
   }
 
+  for (const [mode, expected] of [
+    ['custom', '1080p/60 fps'], ['sticky submenu', '1080p/60 fps'],
+    ['60fps disabled', '720p/30 fps'], ['no Custom', '1440p/60 fps'],
+  ]) {
+    test(`Smoother video picker with ${mode} shares the named window at ${expected}`, async t => {
+      const { controls, page } = await fixture(t);
+      await page.evaluate(mode => {
+        const picker = document.querySelector('#picker');
+        const submenu = (name, low, high) => `
+          <button role="menuitem" aria-haspopup="menu">${name}</button>
+          <div role="menu" hidden style="position:absolute; left:0; bottom:0">
+            <button role="menuitemradio" aria-checked="true">${low}</button>
+            <button role="menuitemradio" aria-checked="false"
+              aria-disabled="${mode === '60fps disabled' && high === '60fps'}">${high}</button>
+          </div>`;
+        picker.innerHTML = `
+          <button role="tab" aria-selected="true">Applications</button>
+          <button role="tab" aria-selected="false" onclick="window.unsafe=true">Entire Screen</button>
+          <button id="playerWindow">Watchbot-test - Chromium</button>
+          <div class="summary_abc"><span>Smoother video</span><span>1440p</span><span>60fps</span></div>
+          <button aria-pressed="true">SD</button>
+          <button aria-pressed="false" onclick="window.unsafe=true">HD</button>
+          <button onclick="window.unsafe=true">Get Nitro</button>
+          <button id="options">Options</button>
+          <div role="menu" hidden>
+            <button role="menuitemradio" aria-checked="true">Gaming Smoother video 1440p, 60fps</button>
+            ${mode === 'no Custom' ? '' : '<button id="custom" role="menuitemradio" aria-checked="false">Custom</button>'}
+            <div id="choices" hidden>
+              ${submenu('Screen Resolution', '720p', '1080p')}
+              ${submenu('Frame Rate', '30fps', '60fps')}
+            </div>
+            <button role="menuitemcheckbox" aria-checked="true">Mute stream audio</button>
+          </div>`;
+        const [preset, resolution, rate] = picker.querySelectorAll('.summary_abc span');
+        const menu = picker.querySelector('[role=menu]');
+        const custom = picker.querySelector('#custom');
+        const mute = picker.querySelector('[role=menuitemcheckbox]');
+        const choices = picker.querySelector('#choices');
+        const [size, fps] = choices.querySelectorAll('[role=menuitem]');
+        const closeSubmenu = () => { for (const sub of choices.querySelectorAll('[role=menu]')) sub.hidden = true; };
+        picker.querySelector('#options').onclick = () => { menu.hidden = false; };
+        picker.querySelector('[aria-selected=true]').onclick = () => { menu.hidden = true; };
+        mute.onclick = () => { mute.ariaChecked = String(mute.ariaChecked !== 'true'); };
+        document.onkeydown = event => {
+          if (event.key !== 'Escape' || menu.hidden) return;
+          event.preventDefault();
+          if (mode === 'sticky submenu') return;
+          if (choices.querySelector('[role=menu]:not([hidden])')) closeSubmenu();
+          else menu.hidden = true;
+        };
+        for (const [item, summary] of [[size, resolution], [fps, rate]]) {
+          const sub = item.nextElementSibling;
+          item.onmouseenter = () => { closeSubmenu(); sub.hidden = false; };
+          sub.onclick = ({ target }) => {
+            if (target.ariaDisabled === 'true') window.unsafe = true;
+            sub.querySelector('[aria-checked=true]').ariaChecked = 'false';
+            target.ariaChecked = 'true';
+            summary.textContent = target.textContent;
+            if (mode !== 'sticky submenu') closeSubmenu();
+          };
+        }
+        if (custom) custom.onclick = () => {
+          menu.querySelector('[role=menuitemradio]').ariaChecked = 'false';
+          custom.ariaChecked = 'true';
+          preset.textContent = 'Custom';
+          resolution.textContent = '720p';
+          rate.textContent = '30fps';
+          choices.hidden = false;
+          // Discord can open a submenu under the pointer as soon as Custom is selected.
+          size.dispatchEvent(new MouseEvent('mouseenter'));
+        };
+        picker.querySelector('#playerWindow').onclick = () => {
+          window.shared = [resolution.textContent, rate.textContent, mute.ariaChecked, menu.hidden];
+          window.live = true;
+          picker.close();
+        };
+      }, mode);
+      await controls.join();
+      assert.equal(await controls.share('Watchbot-test'), expected);
+      assert.deepEqual(await page.evaluate(() => window.shared), [...expected.replace(' ', '').split('/'), 'false', true]);
+      assert.equal(await page.evaluate(() => window.unsafe), undefined);
+      await controls.leave();
+    });
+  }
+
   test('joining dismisses the previous call survey without rating or changing preferences', async t => {
     const { controls, page } = await fixture(t);
     await page.evaluate(() => {
@@ -178,6 +263,26 @@ describe('Discord desktop controls', { skip: !process.env.CHROME_PATH }, () => {
       dialog.showModal();
     });
     await controls.leave();
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Disconnect' }).count(), 0);
+  });
+
+  test('disconnect can dismiss a nested options menu that ignores Escape', async t => {
+    const { controls, page } = await fixture(t);
+    await controls.join();
+    await page.evaluate(() => {
+      const dialog = document.querySelector('#picker');
+      dialog.innerHTML = `
+        <button role="tab" aria-selected="true">Applications</button>
+        <button onclick="window.unsafe=true">Entire Screen</button>
+        <div role="menu">Options<div role="menu">Frame Rate</div></div>`;
+      const menu = dialog.querySelector('[role=menu]');
+      dialog.oncancel = event => { if (!menu.hidden) event.preventDefault(); };
+      dialog.querySelector('[role=tab]').onclick = () => { menu.hidden = true; };
+      dialog.showModal();
+    });
+    await controls.leave();
+    assert.equal(await page.evaluate(() => window.unsafe), undefined);
     assert.equal(await page.getByRole('dialog').count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Disconnect' }).count(), 0);
   });

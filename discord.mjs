@@ -86,6 +86,8 @@ export function voiceControls(page, { guild, channel }, readState) {
   const server = page.locator(`[data-list-item-id="guildsnav___${guild}"]`);
   const voice = page.locator(`[data-list-item-id="channels___${channel}"]`);
   const dialog = page.getByRole('dialog').last();
+  const tab = dialog.getByRole('tab', { name: /^Applications$/i });
+  const menu = page.getByRole('menu').first();
   let joined = false;
 
   async function waitForState(check) {
@@ -157,39 +159,109 @@ export function voiceControls(page, { guild, channel }, readState) {
     }
   }
 
-  // In the single-step picker clicking a source starts a broadcast immediately.
-  // Check the settings summary first. The HD control can advertise Nitro even
-  // when its aria-disabled flag is false.
-  async function pickerQuality() {
+  // Read only the current summary. The Options menu can contain several
+  // unselected presets, and even a pressed SD button can accompany 1440p/60.
+  async function pickerSummary() {
+    return dialog.evaluate(root => {
+      const summary = root.querySelector('[class^="summary_"], [class*=" summary_"]');
+      // Discord can render the values in adjacent spans with no space.
+      const labels = [...(summary ?? root).querySelectorAll('span, div, p')]
+        .filter(el => !el.children.length && el.getClientRects().length &&
+          !el.closest('[role="menu"], [role="menuitemradio"], [role="option"], [role="tab"]'))
+        .map(el => el.innerText.trim())
+        .filter(text => /^(?:\d{3,4}p|source|\d{1,3}\s*fps)(?:[\s·,/@]+\d{1,3}\s*fps)?$/i.test(text));
+      const text = labels.length ? labels.join(' ') : summary?.innerText ?? '';
+      const sizes = [...text.matchAll(/\b(\d{3,4}p|source)\b/gi)];
+      const rates = [...text.matchAll(/\b(\d{1,3})\s*fps\b/gi)];
+      if (sizes.length !== 1 || rates.length !== 1) return null;
+      return `${sizes[0][1]}/${rates[0][1]} fps`;
+    }, undefined, { timeout: 1300 });
+  }
+
+  async function tryHDPreset() {
     const hd = dialog.getByRole('button', { name: /^HD$/i });
     const sd = dialog.getByRole('button', { name: /^SD$/i });
     const upgrade = dialog.getByRole('button', { name: /^Get Nitro$/i });
-    const high = dialog.getByText(/^1080p$/i);
-    const fast = dialog.getByText(/^60\s*fps$/i);
-    if (await high.isVisible() && await fast.isVisible()) return '1080p/60 fps';
+    if (await pickerSummary() === '1080p/60 fps') return true;
     if (await hd.isVisible() && await hd.isEnabled() && !await upgrade.isVisible() &&
         await hd.getAttribute('aria-pressed') !== 'true') {
-      await hd.click();
-      await high.waitFor({ timeout: 1800 }).catch(() => {});
-      if (await high.isVisible() && await fast.isVisible()) return '1080p/60 fps';
+      await hd.click({ timeout: 1500 });
+      await dialog.getByText(/^1080p$/i).first().waitFor({ timeout: 1200 }).catch(() => {});
+      if (await pickerSummary() === '1080p/60 fps') return true;
     }
-    if (await sd.isVisible() && await sd.getAttribute('aria-pressed') !== 'true') await sd.click();
-    await dialog.getByText(/^720p$/i).waitFor();
-    await dialog.getByText(/^30\s*fps$/i).waitFor();
-    return '720p/30 fps';
+    if (await sd.isVisible() && await sd.isEnabled() && await sd.getAttribute('aria-pressed') !== 'true') {
+      await sd.click({ timeout: 1500 });
+    }
+    return false;
   }
 
-  async function pickerAudio(options) {
+  async function customChoice(label, value) {
+    const field = menu.getByRole('menuitem', { name: label });
+    await field.hover({ timeout: 1000 });
+    const choice = page.getByRole('menuitemradio', { name: value });
+    await choice.waitFor({ timeout: 900 });
+    if (!await choice.isEnabled()) return false;
+    if (await choice.isChecked()) return true;
+    await choice.click({ timeout: 1000 });
+    return true;
+  }
+
+  async function customQuality() {
+    const custom = menu.getByRole('menuitemradio', { name: /^Custom$/i });
+    if (!await custom.isVisible() || !await custom.isEnabled()) return;
+    if (!await custom.isChecked()) await custom.click({ timeout: 1200 });
+    // Custom exposes two independent submenus. A missing or disabled tier
+    // must not strand the picker while we wait for a particular summary.
+    const select = (label, value) => customChoice(label, value).catch(error => {
+      if (error.name !== 'TimeoutError') throw error;
+      return false;
+    });
+    const resolution = /^Screen Resolution\b/i;
+    const frameRate = /^Frame Rate\b/i;
+    if (await select(resolution, /^1080p$/i) && await select(frameRate, /^60\s*fps$/i)) return;
+    await select(resolution, /^720p$/i);
+    await select(frameRate, /^30\s*fps$/i);
+  }
+
+  async function openOptions(options) {
     await options.click();
-    const menu = page.getByRole('menu').last();
     await menu.waitFor();
+  }
+
+  async function closeOptions() {
+    if (!await menu.isVisible()) return;
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden', timeout: 350 }).catch(() => {});
+    if (!await menu.isVisible()) return;
+    // Hovered resolution and frame-rate submenus can reopen on Escape. Click
+    // outside them only over the already-selected Applications tab. A menu
+    // backdrop can intercept the click, which also dismisses the menu.
+    if (await tab.isVisible() && await tab.getAttribute('aria-selected') === 'true') {
+      const point = await tab.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        const hit = document.elementFromPoint(x, y);
+        if (!hit || hit.closest('[role="menu"]')) return null;
+        if (!el.contains(hit) && hit.closest('button, a, input, [role="tab"], [role="button"], [role="option"]')) return null;
+        return { x, y };
+      });
+      if (point) {
+        await page.mouse.click(point.x, point.y);
+        await menu.waitFor({ state: 'hidden', timeout: 500 }).catch(() => {});
+      }
+    }
+    if (await menu.isVisible()) await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden', timeout: 1200 });
+  }
+
+  async function pickerAudio() {
     const mute = menu.getByRole('menuitemcheckbox', { name: /^Mute stream audio$/i });
     if (await mute.isVisible() && await mute.isChecked()) {
       await mute.click();
       if (await mute.isVisible() && await mute.isChecked()) throw new Error('Stream audio muted.');
     }
-    if (await menu.isVisible()) await page.keyboard.press('Escape');
-    await menu.waitFor({ state: 'hidden' });
+    await closeOptions();
   }
 
   async function share(title) {
@@ -197,7 +269,6 @@ export function voiceControls(page, { guild, channel }, readState) {
     try {
       await openPicker();
       stage = 'window';
-      const tab = dialog.getByRole('tab', { name: /^Applications$/i });
       if (await tab.isVisible()) {
         if (await tab.getAttribute('aria-selected') !== 'true') await tab.click();
       } else {
@@ -208,12 +279,20 @@ export function voiceControls(page, { guild, channel }, readState) {
       await match.waitFor();
       const options = dialog.getByRole('button', { name: /^Options$/i });
       if (await options.isVisible()) {
+        // Selecting a source starts broadcasting immediately on this client.
         stage = 'quality';
-        const setting = await pickerQuality();
+        const hdSelected = await tryHDPreset();
+        await openOptions(options);
+        if (!hdSelected) await customQuality();
         stage = 'audio';
-        await pickerAudio(options);
+        if (!await menu.isVisible()) await openOptions(options);
+        await pickerAudio();
+        stage = 'quality';
+        const setting = await pickerSummary() ?? 'current preset (quality unverified)';
         stage = 'window';
-        if (await tab.getAttribute('aria-selected') !== 'true') throw new Error('Applications tab lost.');
+        if (!await options.isVisible() || !await tab.isVisible() || await tab.getAttribute('aria-selected') !== 'true') {
+          throw new Error('Applications tab lost.');
+        }
         await match.click();
         stage = 'go-live';
         await dialog.waitFor({ state: 'hidden' });
@@ -255,6 +334,7 @@ export function voiceControls(page, { guild, channel }, readState) {
 
   async function leave() {
     if (!joined) return;
+    await closeOptions().catch(() => {});
     // Options and its submenus sit above the picker. Escape closes one layer
     // at a time, and the disconnect button stays visible behind all of them.
     const overlay = page.locator('[role="menu"]:visible, [role="dialog"]:visible, dialog[open]:visible');
