@@ -40,6 +40,12 @@ For manual recovery, replace `i-EXAMPLE` with the printed instance ID and use th
 
 The account sign-ins persist on the encrypted disk. The desktop container runs as a non-root user with Chromium and Electron's internal sandbox disabled. Restrict the instance to this workload. Keep the SSM tunnel private and close it after login.
 
+### Streaming desktop add-ons
+
+The current EC2 profile has BetterDiscord and a local streaming-only copy of YABDP4Nitro 7.0.14. Fresh installations use stock Discord. The add-ons live in `$XDG_CONFIG_HOME/BetterDiscord` on the persistent volume. The original Discord archive is preserved as `betterdiscord.app.asar` in the installed Discord version's `resources` directory. [Discord restricts client modifications](https://discord.com/terms) and can suspend the account.
+
+Automatic update checks are off for both add-ons. The local copy omits unrelated plugin modules and background requests for profiles and store data. Replacing it with an upstream release discards those changes. After Discord updates, check **User Settings → BetterDiscord → Plugins** on the private desktop. An update can replace the app directory and leave the add-ons inactive. To revert, disable the plugin and use the [BetterDiscord uninstaller](https://github.com/BetterDiscord/cli#usage) for the affected Discord version while the worker is stopped. Keep the profile volume.
+
 ### Search works but confirmation fails
 
 If the worker logs `Failed during stream setup (ParameterNotFound)`, check the bot credential in the stack's region. Search uses the signed-in MovieBoxPro profile. Confirmation separately reads the encrypted Watchbot token to check Discord voice state. Registering with `--local-only` leaves the token on the local machine.

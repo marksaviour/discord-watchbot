@@ -19,4 +19,6 @@ RUN curl --fail --location --retry 3 --proto '=https' \
 
 COPY *.mjs entrypoint.sh ./
 ENV DISPLAY=:99 CHROME_PATH=/usr/bin/chromium XDG_CONFIG_HOME=/home/node/profile/config
+# The container's /tmp survives restarts. Keep audio sockets and PIDs in fresh tmpfs.
+ENV PULSE_RUNTIME_PATH=/dev/shm/watchbot-pulse
 CMD ["dbus-run-session", "--", "bash", "entrypoint.sh"]

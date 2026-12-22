@@ -18,7 +18,13 @@ for attempt in {1..50}; do
 done
 xdotool getdisplaygeometry
 openbox &
+mkdir -p -m 700 "$PULSE_RUNTIME_PATH"
 pulseaudio --start --exit-idle-time=-1
+for attempt in {1..25}; do
+  if pactl info >/dev/null 2>&1; then break; fi
+  sleep 0.2
+done
+pactl info >/dev/null
 # This host is dedicated to playback. A new voice stream must not tell
 # PulseAudio to pause the browser as it would on a personal desktop.
 if pactl list short modules | grep -qw module-role-cork; then
