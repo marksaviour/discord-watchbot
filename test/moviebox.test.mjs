@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, afterEach, before, beforeEach, describe, test } from 'node:test';
 import { chromium } from 'playwright-core';
-import { beginPlayback, playbackStatus, prepare, recoverPlayback, search } from '../moviebox.mjs';
+import { beginPlayback, controlPlayback, playbackStatus, prepare, recoverPlayback, search } from '../moviebox.mjs';
 
 const origin = 'https://www.movieboxpro.app';
 const movie = { title: 'Arrival', kind: 'movie', url: origin + '/movie/11' };
@@ -115,6 +115,22 @@ describe('MovieBoxPro browser UI', { skip: !process.env.CHROME_PATH }, () => {
     assert.equal((await playbackStatus(video)).manual, true);
     assert.equal(await recoverPlayback(page, video, movie), false);
     assert.equal((await playbackStatus(video)).paused, true);
+  });
+
+  test('a Discord pause holds through recovery and site playback until explicitly resumed', async () => {
+    const video = await livePlayer();
+    const control = action => controlPlayback(page, video, movie, action);
+    await assert.rejects(control('skip'), /Cannot seek/);
+    assert.equal((await control('pause')).paused, true);
+    assert.equal(await recoverPlayback(page, video, movie), false);
+    await video.evaluate(v => v.play().catch(() => {}));
+    await page.waitForFunction(() => document.querySelector('video').paused);
+    assert.equal((await playbackStatus(video)).manual, true);
+    assert.equal((await control('play')).paused, false);
+    await video.evaluate(v => v.pause());
+    assert.equal(await recoverPlayback(page, video, movie), true);
+    await video.evaluate(() => { delete document.fullscreenElement; });
+    await assert.rejects(control('double'), /unavailable/);
   });
 
   test('never resumes after an access prompt, an ended title or loss of fullscreen', async () => {

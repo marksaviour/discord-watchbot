@@ -22,6 +22,45 @@ function prompt(request, voiceId) {
   };
 }
 
+const controlId = /^watch:(pause|play|skip|double|normal|stop):(\d{17,20})$/;
+
+export function isPlaybackControl(data) {
+  return controlId.test(data?.custom_id);
+}
+
+function timestamp(seconds) {
+  const total = Math.floor(seconds);
+  const minutes = Math.floor(total / 60);
+  const parts = [minutes % 60, total % 60];
+  if (minutes >= 60) parts.unshift(Math.floor(minutes / 60));
+  return parts.map(n => String(n).padStart(2, '0')).join(':');
+}
+
+function controlsLink(stream, { guild_id, channel_id }) {
+  if (!stream.messageId) return 'Shared controls are unavailable. Use /stop to finish.';
+  if (!guild_id || !channel_id) return 'Shared controls are in this channel.';
+  return `[Open playback controls](https://discord.com/channels/${guild_id}/${channel_id}/${stream.messageId})`;
+}
+
+function panel(stream, voiceId, ended) {
+  const { title, paused, rate, time, sessionId } = stream;
+  if (ended) return { content: `${title}\nStream ended.`, components: [] };
+  const actions = [
+    ['pause', 'Pause', 2], ['play', 'Play', 3], ['skip', 'Skip 15s', 2],
+    rate === 2 ? ['normal', '1×', 1] : ['double', '2×', 1], ['stop', 'Stop', 4],
+  ];
+  const state = paused ? `Paused at ${timestamp(time)}` : 'Playing';
+  return {
+    content: `${title}\n${state} in <#${voiceId}> · ${rate}× · ${stream.setting}`,
+    components: [{
+      type: 1,
+      components: actions.map(([action, label, style]) => ({
+        type: 2, label, style, custom_id: `watch:${action}:${sessionId}`,
+      })),
+    }],
+  };
+}
+
 // Only fixed descriptions are safe to send. Browser errors may include session URLs.
 const setupFailures = new Map([
   ['Discord sign-in', 'Watchbot couldn’t verify the Discord desktop sign-in.'],
@@ -42,6 +81,9 @@ const shareFailures = new Map([
 ]);
 
 export function watchErrorReply(data, error) {
+  if (isPlaybackControl(data)) {
+    return { content: 'Couldn’t apply that playback control. Try again on the current stream.' };
+  }
   if (data.custom_id?.startsWith('watch:confirm:')) {
     const name = typeof error === 'string' ? error : error?.name;
     if (name === 'ParameterNotFound') {
@@ -58,9 +100,45 @@ export function watchErrorReply(data, error) {
   return { content: `Could not complete ${activity}. Please try again or ask a server administrator for help.` };
 }
 
-export function createWatch(host, voiceId) {
+export function createWatch(host, voiceId, sendPanel) {
   const pending = new Map();
-  let owner;
+  let session;
+
+  async function publish(stream, ended = false) {
+    if (!sendPanel || (ended && !stream.messageId)) return;
+    try {
+      stream.messageId = await sendPanel({
+        sessionId: stream.sessionId, messageId: stream.messageId, body: panel(stream, voiceId, ended),
+      });
+      stream.retryAt = undefined;
+      stream.failures = 0;
+    } catch {
+      // A failed status edit must not cause the command itself to run again.
+      console.warn('Could not update the shared playback controls.');
+      stream.failures++;
+      stream.retryAt = stream.failures < 3 ? Date.now() + 15_000 : undefined;
+    }
+  }
+
+  async function control(interaction, [, action, sessionId]) {
+    const stream = session;
+    if (!stream?.messageId || sessionId !== stream.sessionId || interaction.message?.id !== stream.messageId) {
+      return { content: 'That stream has ended. Use the controls on the current stream.' };
+    }
+    // The FIFO queue can redeliver a click if the acknowledgement failed.
+    // In particular, never seek forward twice for the same interaction.
+    if (stream.handled.has(interaction.id)) return { content: 'Already applied.' };
+    if (action === 'stop') {
+      await stop();
+      return { content: 'Stream stopped.' };
+    }
+    const { paused, rate, time } = await host.control(action);
+    stream.handled.add(interaction.id);
+    const changed = stream.paused !== paused || stream.rate !== rate || (paused && stream.time !== time);
+    Object.assign(stream, { paused, rate, time });
+    if (changed || stream.failures) await publish(stream);
+    return { content: `${paused ? 'Paused' : 'Playing'} at ${timestamp(time)} · ${rate}×.` };
+  }
 
   async function handle(interaction, onPreparing) {
     const { data, member, id } = interaction;
@@ -68,15 +146,18 @@ export function createWatch(host, voiceId) {
     for (const [key, request] of pending) {
       if (Date.now() >= request.expires) pending.delete(key);
     }
+    const match = controlId.exec(data.custom_id);
+    if (match) return control(interaction, match);
     if (data.name === 'stop') {
-      if (!owner) return { content: 'There is no active stream.' };
-      if (owner !== user && !(BigInt(member.permissions ?? 0) & 8n)) {
-        return { content: 'Only the requester or a server administrator can stop this stream.' };
+      if (!session) return { content: 'There is no active stream.' };
+      if (session.owner !== user && !(BigInt(member.permissions ?? 0) & 8n)) {
+        return { content: session.messageId ? `Use the shared **Stop** button. ${controlsLink(session, interaction)}`
+          : 'Only the requester or a server administrator can use /stop.' };
       }
       await stop();
       return { content: 'Stream stopped.' };
     }
-    if (owner) return { content: `A stream is already running in <#${voiceId}>.` };
+    if (session) return { content: `A stream is already running in <#${voiceId}>. ${controlsLink(session, interaction)}` };
 
     if (data.name === 'watch') {
       const options = Object.fromEntries((data.options ?? []).map(o => [o.name, o.value]));
@@ -123,23 +204,33 @@ export function createWatch(host, voiceId) {
     const result = await host.start(request.results[request.index], {
       season: request.season, episode: request.episode,
     });
-    owner = user;
+    session = {
+      owner: user, sessionId: id, title: describe(request), setting: result.setting,
+      paused: false, rate: 1, time: 0, handled: new Set(), failures: 0,
+    };
     pending.clear();
+    await publish(session);
+    const controls = sendPanel ? controlsLink(session, interaction) : 'Use /stop to finish.';
     return {
-      content: `Streaming ${describe(request)} in <#${voiceId}>.\nSource ${result.width}×${result.height} · Discord setting ${result.setting}. Use /stop to finish.`,
+      content: `Streaming ${session.title} in <#${voiceId}>.\nSource ${result.width}×${result.height} · Discord setting ${result.setting}. ${controls}`,
     };
   }
 
   async function stop() {
-    await host.stop();
-    owner = undefined;
+    const stream = session;
+    if (!stream) return;
+    session = undefined;
+    try { await host.stop(); }
+    finally { await publish(stream, true); }
   }
 
   return {
     handle,
-    get active() { return Boolean(owner); },
+    get active() { return Boolean(session); },
     async check() {
-      if (owner && !(await host.isPlaying())) await stop();
+      if (!session) return;
+      if (!(await host.isPlaying())) await stop();
+      else if (session?.retryAt && Date.now() >= session.retryAt) await publish(session);
     },
     stop,
   };

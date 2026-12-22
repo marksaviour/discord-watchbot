@@ -21,6 +21,14 @@ const watch = {
   type: 2,
   data: { type: 1, name: 'watch', options: [{ name: 'title', value: 'Amélie' }] },
 };
+const control = {
+  ...watch,
+  id: '555555555555555555',
+  type: 3,
+  data: { component_type: 2, custom_id: `watch:pause:${watch.id}` },
+  member: { user: { id: '666666666666666666' } },
+  message: { id: '777777777777777777', author: { id: env.APPLICATION_ID } },
+};
 const schedule = { source: 'aws.events', 'detail-type': 'Scheduled Event' };
 
 function signed(interaction, age = 0) {
@@ -104,6 +112,65 @@ test('only supported components defer an update to the existing prompt', async (
     assert.deepEqual(JSON.parse(response.body), { type: 6 });
     assert.equal(calls.length, 2);
   }
+});
+
+test('shared playback controls queue each click and defer a private reply for the member', async () => {
+  for (const action of ['pause', 'play', 'skip', 'double', 'normal', 'stop']) {
+    const { handle, calls } = fixture({ state: 'running' });
+    const data = { component_type: 2, custom_id: `watch:${action}:${watch.id}` };
+    const event = signed({ ...control, data });
+    assert.deepEqual(JSON.parse((await handle(event)).body), { type: 5, data: { flags: 64 } });
+    assert.deepEqual(calls.map(c => c.constructor.name), ['DescribeInstancesCommand', 'SendMessageCommand']);
+    assert.deepEqual(calls[1].input, {
+      QueueUrl: env.QUEUE_URL, MessageBody: event.body, MessageGroupId: 'watchbot',
+      MessageDeduplicationId: control.id,
+    });
+  }
+});
+
+test('a different member can use the same shared panel with a distinct interaction ID', async () => {
+  const { handle, calls } = fixture({ state: 'running' });
+  const other = { ...control, id: '888888888888888888', member: { user: { id: '999999999999999999' } } };
+  for (const click of [control, other]) {
+    assert.deepEqual(JSON.parse((await handle(signed(click))).body), { type: 5, data: { flags: 64 } });
+    const queued = calls.at(-1).input;
+    assert.equal(queued.MessageDeduplicationId, click.id);
+    assert.deepEqual(JSON.parse(queued.MessageBody), click);
+  }
+});
+
+test('stale controls explain that the stream ended without queuing work or starting EC2', async () => {
+  for (const state of ['stopped', 'stopping', 'pending']) {
+    const { handle, calls } = fixture({ state });
+    const response = JSON.parse((await handle(signed(control))).body);
+    assert.equal(response.type, 4);
+    assert.equal(response.data.flags, 64);
+    assert.match(response.data.content, /stream has ended/i);
+    assert.deepEqual(calls.map(c => c.constructor.name), ['DescribeInstancesCommand']);
+  }
+});
+
+test('malformed controls and panels from other authors are rejected before AWS calls', async () => {
+  const { handle, calls } = fixture({ state: 'running' });
+  for (const change of [
+    { data: { ...control.data, component_type: 3 } },
+    { data: { ...control.data, custom_id: 'watch:play:123' } },
+    { data: { ...control.data, custom_id: `watch:play:${watch.id}:extra` } },
+    { data: { ...control.data, custom_id: `watch:unknown:${watch.id}` } },
+    { data: { ...control.data, custom_id: [control.data.custom_id] } },
+    { member: undefined },
+    { member: { user: { id: 'bad' } } },
+    { member: { user: { id: 100000000000000000 } } },
+    { message: undefined },
+    { message: { ...control.message, id: 'bad' } },
+    { message: { ...control.message, author: undefined } },
+    { message: { ...control.message, author: { id: '888888888888888888' } } },
+  ]) {
+    const response = JSON.parse((await handle(signed({ ...control, ...change }))).body);
+    assert.equal(response.type, 4);
+    assert.equal(response.data.flags, 64);
+  }
+  assert.deepEqual(calls, []);
 });
 
 test('rejects other apps, servers, channels, commands and button IDs without AWS calls', async () => {

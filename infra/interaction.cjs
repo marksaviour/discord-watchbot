@@ -32,6 +32,10 @@ function explain(content) {
   return respond({ type: 4, data: { flags: 64, content } });
 }
 
+function isSnowflake(value) {
+  return typeof value === 'string' && /^\d{17,20}$/.test(value);
+}
+
 function createHandler(env, sqs, ec2) {
   const instance = { InstanceIds: [env.INSTANCE_ID] };
 
@@ -72,11 +76,14 @@ function createHandler(env, sqs, ec2) {
       return explain('Use the configured watch channel in your server.');
     }
 
-    const { id, type, data } = interaction;
+    const { id, type, data, member, message } = interaction;
     const command = type === 2 && data?.type === 1 && ['watch', 'stop'].includes(data.name);
-    const button = type === 3 && data?.component_type === 2
-      && /^watch:(confirm|cancel|next):[0-9]{17,20}$/.test(data.custom_id);
-    if ((!command && !button) || !/^\d{17,20}$/.test(id) || !interaction.token) {
+    const button = type === 3 && data?.component_type === 2 && typeof data.custom_id === 'string';
+    const selection = button && /^watch:(confirm|cancel|next):\d{17,20}$/.test(data.custom_id);
+    const control = button && /^watch:(pause|play|skip|double|normal|stop):\d{17,20}$/.test(data.custom_id)
+      && isSnowflake(member?.user?.id) && isSnowflake(message?.id)
+      && message.author?.id === env.APPLICATION_ID;
+    if ((!command && !selection && !control) || !isSnowflake(id) || !interaction.token) {
       return explain('Unknown interaction. Try /watch again.');
     }
 
@@ -89,7 +96,8 @@ function createHandler(env, sqs, ec2) {
     try {
       // Streams and unconfirmed selections live only in the running worker.
       if (!newSearch && await workerState(options) !== 'running') {
-        return explain(button ? 'That selection has expired. Start again with /watch.' : 'There is no active stream.');
+        if (control) return explain('This stream has ended. Start another with /watch.');
+        return explain(selection ? 'That selection has expired. Start again with /watch.' : 'There is no active stream.');
       }
       await sqs.send(new SendMessageCommand({
         QueueUrl: env.QUEUE_URL,
@@ -108,7 +116,8 @@ function createHandler(env, sqs, ec2) {
         console.warn('EC2 wake-up deferred to the scheduled queue check.');
       }
     }
-    return respond(command ? { type: 5, data: { flags: 64 } } : { type: 6 });
+    // Only the private selection prompt can be edited directly by the worker.
+    return respond(selection ? { type: 6 } : { type: 5, data: { flags: 64 } });
   };
 }
 

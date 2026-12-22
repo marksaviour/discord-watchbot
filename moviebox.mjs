@@ -146,22 +146,27 @@ export async function prepare(page, result, { season = 1, episode = 1 } = {}) {
 export async function beginPlayback(player) {
   return player.evaluate(async video => {
     if (document.fullscreenElement !== video) throw new Error('Lost fullscreen.');
-    const state = { lastInput: -Infinity, manual: false };
+    const state = { lastInput: -Infinity, manual: false, hold: false };
     video.watchbotPlayback = state;
     const input = event => {
       if (event.isTrusted) state.lastInput = performance.now();
     };
     for (const event of ['pointerdown', 'keydown']) document.addEventListener(event, input, true);
     video.addEventListener('pause', () => { state.manual = performance.now() - state.lastInput < 1500; });
+    video.addEventListener('play', () => { if (state.hold) video.pause(); });
     video.addEventListener('playing', () => { state.manual = false; });
+    state.play = async timeout => {
+      let timer;
+      try {
+        await Promise.race([video.play(), new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Timed out starting playback.')), timeout);
+        })]);
+      } finally { clearTimeout(timer); }
+    };
     video.muted = false;
     video.volume = 1;
-    let timer;
-    try {
-      await Promise.race([video.play(), new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Timed out starting playback.')), 12000);
-      })]);
-    } finally { clearTimeout(timer); }
+    video.playbackRate = 1;
+    await state.play(12_000);
     return { width: video.videoWidth, height: video.videoHeight };
   });
 }
@@ -171,25 +176,63 @@ export async function playbackStatus(player) {
     const state = video.watchbotPlayback;
     if (!state || video.ended || video.error || document.fullscreenElement !== video) return null;
     return {
-      time: video.currentTime, paused: video.paused, manual: state.manual,
+      time: video.currentTime, paused: video.paused, manual: state.hold || state.manual,
       ready: !video.seeking && video.readyState >= 3, muted: video.muted || !video.volume,
     };
   }, undefined, { timeout: 2000 });
+}
+
+export async function controlPlayback(page, player, result, action) {
+  await checkPage(page, new URL(result.url));
+  return player.evaluate(async (video, action) => {
+    const state = video.watchbotPlayback;
+    if (!state || video.ended || video.error || document.fullscreenElement !== video) {
+      throw new Error('The active player is unavailable.');
+    }
+    switch (action) {
+      case 'pause':
+        // A Discord command has no trusted input event in the playback browser.
+        state.hold = true;
+        video.pause();
+        break;
+      case 'play': {
+        const held = state.hold;
+        state.hold = false;
+        try {
+          await state.play(5000);
+        } catch (error) {
+          state.hold = held;
+          if (held) video.pause();
+          throw error;
+        }
+        break;
+      }
+      case 'skip': {
+        const { duration, currentTime } = video;
+        if (!Number.isFinite(duration) || duration <= 0) throw new Error('Cannot seek this title.');
+        // Stay just before the end so skipping a paused title does not end the stream.
+        const last = Math.max(currentTime, duration - 0.1);
+        video.currentTime = Math.min(currentTime + 15, last);
+        break;
+      }
+      case 'double':
+      case 'normal':
+        video.playbackRate = action === 'double' ? 2 : 1;
+        break;
+      default:
+        throw new Error('Unknown playback control.');
+    }
+    return { paused: video.paused, rate: video.playbackRate, time: video.currentTime };
+  }, action, { timeout: 2000 });
 }
 
 export async function recoverPlayback(page, player, result) {
   await checkPage(page, new URL(result.url));
   return player.evaluate(async video => {
     const state = video.watchbotPlayback;
-    if (!state || state.manual || !video.paused || video.ended || video.error || video.seeking ||
+    if (!state || state.hold || state.manual || !video.paused || video.ended || video.error || video.seeking ||
         video.readyState < 3 || document.fullscreenElement !== video || document.hidden ||
         performance.now() - state.lastInput < 1500) return false;
-    let timer;
-    try {
-      return await Promise.race([
-        video.play().then(() => !video.paused, () => false),
-        new Promise(resolve => { timer = setTimeout(() => resolve(false), 1500); }),
-      ]);
-    } finally { clearTimeout(timer); }
+    return state.play(1500).then(() => !video.paused, () => false);
   }, undefined, { timeout: 2000 });
 }

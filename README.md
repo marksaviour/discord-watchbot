@@ -1,13 +1,25 @@
 # Discord Watchbot
 
-Use `/watch title:Arrival` or `/watch title:The Wire season:2 episode:3` in the configured text channel. The bot sends a private title confirmation. Choose **Next match**, **Cancel** or **Confirm**. The selection expires in five minutes. Series default to season 1, episode 1. The requester or an administrator can end playback with `/stop`.
+Use `/watch title:Arrival` or `/watch title:The Wire season:2 episode:3` in the configured text channel. The bot sends a private title confirmation. Choose **Next match**, **Cancel** or **Confirm**. The selection expires in five minutes. Series default to season 1, episode 1.
+
+Once playback starts, Watchbot posts the confirmed title and one shared control panel in that text channel. Anyone who can use the buttons there can change playback for everyone, even if they haven't joined voice. Running `/watch` during playback links back to the panel.
+
+| Button | Effect |
+| --- | --- |
+| Pause | Holds the current position until Play. The active stream keeps EC2 running. |
+| Play | Resumes from the current position at the selected speed. |
+| Skip 15s | Advances up to 15 seconds, even while paused. |
+| 2× / 1× | Switches between double and normal speed. The button shows the available action. |
+| Stop | Ends the stream for everyone, leaves voice and removes the controls. |
+
+Each click gets a private response. The separate `/stop` command remains available to the requester and administrators. A deliberate pause is exempt from the 90-second stall timeout. The six-hour session limit still applies.
 
 **This is an experimental integration.** A Discord application handles slash commands. A separate, signed-in Nitro user runs the desktop client for screen sharing. Discord prohibits automating user accounts and can terminate that account, including in a private server. [Discord account automation policy](https://support.discord.com/hc/en-us/articles/115002192352-Automated-User-Accounts-Self-Bots)
 
 ## Setup
 
 1. Install Node.js 22.12 or newer and the [AWS prerequisites](infra/README.md). Use one AWS account and region for registration and deployment.
-2. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications). Enable **Guild Install**, select `applications.commands` and `bot`, and install it in the server. Give the bot **View Channel** and **Connect** for the voice channel so it can check the streamer's [voice state](https://docs.discord.com/developers/resources/voice). Grant the streamer **View Channel**, **Connect**, **Speak** and **Video**. Limit access to the text channel to members allowed to start the instance.
+2. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications). Enable **Guild Install**, select `applications.commands` and `bot`, and install it in the server. Give the bot **View Channel** and **Send Messages** in the text channel, plus **View Channel** and **Connect** for the voice channel so it can check the streamer's [voice state](https://docs.discord.com/developers/resources/voice). Grant the streamer **View Channel**, **Connect**, **Speak** and **Video**. Limit access to the text channel to members allowed to start the instance and control playback.
 3. Run `npm ci`. Copy `.env.example` to `.env` if needed and fill in the fields below. Keep the file private. The deployment script sends only the public key and IDs to the host.
 4. Run `npm run register` locally. This upserts the two guild commands and stores the bot token in AWS Systems Manager Parameter Store as an encrypted SecureString at `/discord-watchbot/<application-id>/bot-token`. The operator needs `ssm:PutParameter`. After registration you can remove the local token value. Repeat registration after token rotation.
 5. Follow the [EC2 deployment guide](infra/README.md). Paste the printed **InteractionsUrl** into the app's **Interactions Endpoint URL** and save. Sign in to the dedicated Discord account and MovieBoxPro directly on the private desktop. Use Alt+Tab to switch windows. Set Discord to English and keep the server's voice channel visible. Close any extra Chromium tabs after sign-in.

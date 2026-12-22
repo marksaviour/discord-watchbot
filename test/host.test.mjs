@@ -90,4 +90,71 @@ describe('Player window on the 1080p host', { skip: !process.env.CHROME_PATH }, 
     const video = await setUpVideo(page);
     await assert.rejects(focusVideo(page, video), { name: 'TimeoutError' });
   });
+
+  test('controls preserve pause, position and speed while enforcing live session limits', async t => {
+    const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+    const desktop = await browser.newPage();
+    t.after(() => Promise.all([page.close(), desktop.close()]));
+    const url = 'https://www.movieboxpro.app/movie/42';
+    await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: `
+      <button class="start_app">Play</button>
+      <video></video>
+      <script>
+        const video = document.querySelector('video');
+        Object.defineProperties(video, {
+          duration: { value: 60 },
+          buffered: { value: { length: 1, start: () => 0, end: () => 60 } },
+          currentTime: { value: 0, writable: true },
+          paused: { value: true, writable: true },
+          readyState: { value: 4 }
+        });
+        video.play = async () => { video.paused = false; };
+        video.pause = () => { video.paused = true; };
+        video.requestVideoFrameCallback = done => done();
+        video.requestFullscreen = async () => Object.defineProperty(document, 'fullscreenElement', { value: video });
+      </script>` }));
+    await desktop.route('**/*', route => route.fulfill({ contentType: 'text/html', body: `
+      <button data-list-item-id="channels___42" onclick="call.hidden=false">Voice</button>
+      <section id="call" hidden>
+        <button onclick="call.hidden=true">Disconnect</button>
+        <button onclick="picker.showModal()">Share Your Screen</button>
+        <dialog id="picker">
+          <button id="playerWindow"></button>
+          <button>1080p</button><button>60</button>
+          <button onclick="window.live=true; picker.close()">Go Live</button>
+        </dialog>
+      </section>` }));
+    await desktop.goto('https://discord.com/channels/1/42');
+    t.mock.method(SSMClient.prototype, 'send', async () => ({ Parameter: { Value: 'fixture' } }));
+    t.mock.method(globalThis, 'fetch', async () => {
+      const state = await desktop.evaluate(title => {
+        document.querySelector('#playerWindow').textContent = title;
+        return document.querySelector('#call').hidden ? null : { channel_id: '42', self_stream: !!window.live };
+      }, await page.title());
+      return Response.json(state);
+    });
+    const host = createHost(page, () => desktop, { guild: '1', channel: '42' });
+    await assert.rejects(host.control('play'), /No active stream/);
+    await host.start({ url, kind: 'movie' });
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    assert.deepEqual(await host.control('pause'), { paused: true, rate: 1, time: 0 });
+    t.mock.timers.tick(100_000);
+    assert.equal(await host.isPlaying(), true);
+    assert.deepEqual(await host.control('double'), { paused: true, rate: 2, time: 0 });
+    assert.deepEqual(await host.control('skip'), { paused: true, rate: 2, time: 15 });
+    assert.deepEqual(await host.control('play'), { paused: false, rate: 2, time: 15 });
+    assert.deepEqual(await host.control('normal'), { paused: false, rate: 1, time: 15 });
+    assert.deepEqual(await host.control('skip'), { paused: false, rate: 1, time: 30 });
+    await host.control('pause');
+    await host.control('skip');
+    assert.deepEqual(await host.control('skip'), { paused: true, rate: 1, time: 59.9 });
+    await desktop.evaluate(() => { window.live = false; });
+    await assert.rejects(host.control('play'), /No active stream/);
+    await desktop.evaluate(() => { window.live = true; });
+    t.mock.timers.tick(6 * 60 * 60_000);
+    assert.equal(await host.isPlaying(), false);
+    await assert.rejects(host.control('play'), /No active stream/);
+    await host.stop();
+    await assert.rejects(host.control('play'), /No active stream/);
+  });
 });

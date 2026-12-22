@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import { beginPlayback, playbackStatus, prepare, recoverPlayback, search } from './moviebox.mjs';
+import { beginPlayback, controlPlayback, playbackStatus, prepare, recoverPlayback, search } from './moviebox.mjs';
 import { voiceControls, voiceReader, waitForDesktop } from './discord.mjs';
 
 const site = 'https://www.movieboxpro.app';
@@ -62,8 +62,12 @@ export function createHost(page, getDesktop, config) {
 
   async function stop() {
     if (!call) return;
+    title = undefined;
     try {
-      await player?.evaluate(video => { video.pause(); }, undefined, { timeout: 1500 }).catch(() => {});
+      await player?.evaluate(video => {
+        delete video.watchbotPlayback;
+        video.pause();
+      }, undefined, { timeout: 1500 }).catch(() => {});
       await call.leave();
       await page.unroute('**/*', allowMediaOnly);
       page.context().off('page', closePopup);
@@ -75,7 +79,6 @@ export function createHost(page, getDesktop, config) {
     } finally {
       call = undefined;
       player = undefined;
-      title = undefined;
     }
   }
 
@@ -119,14 +122,27 @@ export function createHost(page, getDesktop, config) {
     }
   }
 
+  async function liveSession() {
+    const active = call;
+    if (!active || !player || !title || Date.now() - started >= 6 * 60 * 60_000) return false;
+    return await active.live() && call === active && !!title && new URL(page.url()).origin === site;
+  }
+
+  async function control(action) {
+    if (!await liveSession()) throw new Error('No active stream.');
+    const status = await controlPlayback(page, player, title, action);
+    if (action === 'play' || status.time > position) lastProgress = Date.now();
+    position = status.time;
+    return status;
+  }
+
   async function isPlaying() {
-    if (!call || !player || Date.now() - started > 6 * 60 * 60_000) return false;
     try {
-      if (!(await call.live()) || new URL(page.url()).origin !== site) return false;
+      if (!await liveSession()) return false;
       const status = await playbackStatus(player);
       if (!status) return false;
       const now = Date.now();
-      if (status.time > position) lastProgress = now;
+      if (status.manual || status.time > position) lastProgress = now;
       position = status.time;
       if (now - lastProgress >= 90_000) return false;
       const condition = status.manual ? 'manual pause' : !status.ready ? 'buffering'
@@ -149,7 +165,7 @@ export function createHost(page, getDesktop, config) {
 
   return {
     search: title => search(page, title),
-    start, stop, isPlaying,
+    start, stop, control, isPlaying,
     get faulted() { return faulted || page.isClosed(); },
     async close() {
       await stop();

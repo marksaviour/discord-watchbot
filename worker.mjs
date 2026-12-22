@@ -2,8 +2,9 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { EC2Client, StopInstancesCommand } from '@aws-sdk/client-ec2';
 import { DeleteMessageCommand, ReceiveMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
-import { createWatch, watchErrorReply } from './watch.mjs';
+import { createWatch, isPlaybackControl, watchErrorReply } from './watch.mjs';
 import { launchHost } from './host.mjs';
+import { createPanelSender } from './discord.mjs';
 
 const {
   DISCORD_APPLICATION_ID: application, DISCORD_GUILD_ID: guild,
@@ -54,7 +55,8 @@ async function processMessage(message) {
       reply(interaction, update, AbortSignal.timeout(2000)));
   } catch (error) {
     // Browser errors can include private session URLs. Keep them out of chat and logs.
-    const activity = interaction.data.name === 'watch' ? 'title search' : 'stream setup';
+    const activity = interaction.data.name === 'watch' ? 'title search'
+      : isPlaybackControl(interaction.data) ? 'playback control' : 'stream setup';
     const name = ['TimeoutError', 'ParameterNotFound'].includes(error?.name) ? error.name : 'Error';
     console.warn(`Failed during ${activity} (${name}).`);
     response = watchErrorReply(interaction.data, error);
@@ -75,6 +77,7 @@ async function poll() {
 
 async function shutdown() {
   quitting = true;
+  if (watch?.active) await watch.stop().catch(() => {});
   await host?.close().catch(() => {});
 }
 for (const signal of ['SIGINT', 'SIGTERM']) {
@@ -111,7 +114,7 @@ async function run() {
       console.warn('Search check: ' + reason + '.');
     }
   }
-  watch = createWatch(host, channel);
+  watch = createWatch(host, channel, createPanelSender({ application, textChannel }));
   console.log('Waiting for watch commands.');
   while (!quitting && !host.faulted && (watch.active || Date.now() < deadline)) {
     try {

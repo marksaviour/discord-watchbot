@@ -2,16 +2,69 @@ import { chromium } from 'playwright-core';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 
-// Read Discord's public voice state using the bot, independently of the desktop UI.
-export async function voiceReader({ application, guild, streamer }) {
+async function botToken(application) {
   const client = new SSMClient({});
   const { Parameter } = await client.send(new GetParameterCommand({
     Name: `/discord-watchbot/${application}/bot-token`, WithDecryption: true,
   }));
+  if (!Parameter?.Value) throw new Error('Empty bot credential.');
+  return Parameter.Value;
+}
+
+// A stream can outlive an interaction token. Use the bot to create and edit
+// one regular message in the configured channel for the entire session.
+export function createPanelSender({ application, textChannel }, request = fetch) {
+  const snowflake = /^\d{17,20}$/;
+  if (![application, textChannel].every(id => snowflake.test(id))) {
+    throw new Error('Missing playback panel configuration.');
+  }
+  const endpoint = `https://discord.com/api/v10/channels/${textChannel}/messages`;
+  let token;
+  return async ({ sessionId, messageId, body }) => {
+    if (!snowflake.test(sessionId) || (messageId !== undefined && !snowflake.test(messageId))) {
+      throw new Error('Invalid playback panel ID.');
+    }
+    const url = messageId ? `${endpoint}/${messageId}` : endpoint;
+    const payload = JSON.stringify({
+      content: body.content, components: body.components, allowed_mentions: { parse: [] },
+      // Suppress notifications. Reusing the confirmation ID prevents duplicate
+      // panels on retry if the first response was lost.
+      ...(!messageId && { nonce: sessionId, enforce_nonce: true, flags: 4096 }),
+    });
+    const signal = AbortSignal.timeout(6000);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      token ??= await botToken(application);
+      const response = await request(url, {
+        method: messageId ? 'PATCH' : 'POST',
+        headers: { Authorization: `Bot ${token}`, 'Content-Type': 'application/json' },
+        body: payload, signal, redirect: 'error',
+      }).catch(() => null);
+      if (response?.ok) {
+        const message = await response.json();
+        if (!snowflake.test(message?.id) || message.channel_id !== textChannel ||
+            message.author?.id !== application || (messageId && message.id !== messageId)) {
+          throw new Error('Unexpected playback panel response.');
+        }
+        if (!body.components.length) token = undefined;
+        return message.id;
+      }
+      if (response?.status === 401) token = undefined;
+      else if (response && response.status < 500 && response.status !== 429) break;
+      if (attempt === 2 || signal.aborted) break;
+      const retry = Number(response?.headers?.get('retry-after'));
+      await sleep(retry > 0 ? Math.min(6000, retry * 1000) : 300 * 2 ** attempt, undefined, { signal });
+    }
+    throw new Error('Could not deliver the shared playback panel.');
+  };
+}
+
+// Read Discord's public voice state using the bot, independently of the desktop UI.
+export async function voiceReader({ application, guild, streamer }) {
+  const token = await botToken(application);
   const url = `https://discord.com/api/v10/guilds/${guild}/voice-states/${streamer}`;
   return async () => {
     const result = await fetch(url, {
-      headers: { Authorization: `Bot ${Parameter.Value}` },
+      headers: { Authorization: `Bot ${token}` },
       signal: AbortSignal.timeout(5000),
     });
     if (result.status === 404) return null;
