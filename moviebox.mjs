@@ -106,6 +106,7 @@ export async function prepare(page, result, { season = 1, episode = 1 } = {}) {
   const video = await findVideo(page, url);
   await video.evaluate(async player => {
     player.muted = true;
+    player.preload = 'auto';
     async function playFirstFrame() {
       await player.play();
       await new Promise(done => player.requestVideoFrameCallback(done));
@@ -120,8 +121,75 @@ export async function prepare(page, result, { season = 1, episode = 1 } = {}) {
       clearTimeout(timer);
       player.pause();
     }
-    player.currentTime = 0;
+    if (player.currentTime > 0) player.currentTime = 0;
+    // Prime the range at the start of the title. Some sites don't buffer
+    // while paused, so don't hold up a stream indefinitely for more data.
+    const deadline = performance.now() + 5000;
+    while (performance.now() < deadline) {
+      if (player.error) throw new Error('MovieBoxPro media unavailable.');
+      const { buffered, currentTime, duration } = player;
+      const wanted = Number.isFinite(duration) ? Math.min(duration, currentTime + 4) : currentTime + 4;
+      if (!player.seeking) {
+        for (let i = 0; i < buffered.length; i++) {
+          if (buffered.start(i) <= currentTime && buffered.end(i) >= wanted - 0.1) return;
+        }
+      }
+      await new Promise(done => setTimeout(done, 150));
+    }
   });
   await checkPage(page, url);
   return video;
+}
+
+// Use the original player only. Don't restart playback after a channel change,
+// a manual pause, an ended title or a page asking the user to sign in.
+export async function beginPlayback(player) {
+  return player.evaluate(async video => {
+    if (document.fullscreenElement !== video) throw new Error('Lost fullscreen.');
+    const state = { lastInput: -Infinity, manual: false };
+    video.watchbotPlayback = state;
+    const input = event => {
+      if (event.isTrusted) state.lastInput = performance.now();
+    };
+    for (const event of ['pointerdown', 'keydown']) document.addEventListener(event, input, true);
+    video.addEventListener('pause', () => { state.manual = performance.now() - state.lastInput < 1500; });
+    video.addEventListener('playing', () => { state.manual = false; });
+    video.muted = false;
+    video.volume = 1;
+    let timer;
+    try {
+      await Promise.race([video.play(), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Timed out starting playback.')), 12000);
+      })]);
+    } finally { clearTimeout(timer); }
+    return { width: video.videoWidth, height: video.videoHeight };
+  });
+}
+
+export async function playbackStatus(player) {
+  return player.evaluate(video => {
+    const state = video.watchbotPlayback;
+    if (!state || video.ended || video.error || document.fullscreenElement !== video) return null;
+    return {
+      time: video.currentTime, paused: video.paused, manual: state.manual,
+      ready: !video.seeking && video.readyState >= 3, muted: video.muted || !video.volume,
+    };
+  }, undefined, { timeout: 2000 });
+}
+
+export async function recoverPlayback(page, player, result) {
+  await checkPage(page, new URL(result.url));
+  return player.evaluate(async video => {
+    const state = video.watchbotPlayback;
+    if (!state || state.manual || !video.paused || video.ended || video.error || video.seeking ||
+        video.readyState < 3 || document.fullscreenElement !== video || document.hidden ||
+        performance.now() - state.lastInput < 1500) return false;
+    let timer;
+    try {
+      return await Promise.race([
+        video.play().then(() => !video.paused, () => false),
+        new Promise(resolve => { timer = setTimeout(() => resolve(false), 1500); }),
+      ]);
+    } finally { clearTimeout(timer); }
+  }, undefined, { timeout: 2000 });
 }

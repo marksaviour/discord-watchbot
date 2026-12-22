@@ -46,6 +46,8 @@ On confirmation, Watchbot pauses the first frame and gives the player window a u
 
 One session runs at a time. The worker ends playback on disconnect, completion, a 90-second stall or the six-hour limit. The EC2 host stops after ten idle minutes. The first startup allows 45 minutes for sign-in. Requests can also wake the host while it is stopping.
 
+The EC2 player sends audio to a dedicated PulseAudio output. Chromium runs the audio service in the process that owns the shared window so Discord can identify it. The call uses a separate output with its monitor muted. During streaming, the worker logs changes between playing, paused, muted and buffering states. It attempts to resume unexpected pauses up to three times per minute, at least five seconds apart. A pause following keyboard or pointer input stays paused. Use `/stop` to end the stream.
+
 The default `c6a.xlarge` uses software encoding. In London, 20 running hours cost about **$5.59/month** for compute, public IPv4 and a 20 GiB gp3 disk. The same estimate in Northern Virginia is **$4.76**. These estimates exclude data transfer, ancillary requests, subscriptions and tax. Measure with a viewer to confirm actual audio, resolution and frame rate. [EC2 rates](https://aws.amazon.com/ec2/pricing/on-demand/) · [Public IPv4 rates](https://aws.amazon.com/vpc/pricing/) · [EBS rates](https://aws.amazon.com/ebs/pricing/)
 
 ## Verification

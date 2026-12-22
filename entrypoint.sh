@@ -10,6 +10,11 @@ done
 xdotool getdisplaygeometry
 openbox &
 pulseaudio --start --exit-idle-time=-1
+# This host is dedicated to playback. A new voice stream must not tell
+# PulseAudio to pause the browser as it would on a personal desktop.
+if pactl list short modules | grep -qw module-role-cork; then
+  pactl unload-module module-role-cork
+fi
 pactl load-module module-null-sink sink_name=player rate=48000
 pactl load-module module-null-sink sink_name=call rate=48000
 pactl set-default-sink player

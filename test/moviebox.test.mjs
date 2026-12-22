@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, afterEach, before, beforeEach, describe, test } from 'node:test';
 import { chromium } from 'playwright-core';
-import { prepare, search } from '../moviebox.mjs';
+import { beginPlayback, playbackStatus, prepare, recoverPlayback, search } from '../moviebox.mjs';
 
 const origin = 'https://www.movieboxpro.app';
 const movie = { title: 'Arrival', kind: 'movie', url: origin + '/movie/11' };
@@ -85,6 +85,54 @@ describe('MovieBoxPro browser UI', { skip: !process.env.CHROME_PATH }, () => {
       <script>history.replaceState(null, '', '/movie/12')</script>
       <button class="start_app">Play</button>`);
     await assert.rejects(prepare(page, movie), /Unexpected MovieBoxPro/);
+  });
+
+  async function livePlayer() {
+    await mock('/movie/11', '<video muted></video>');
+    await page.goto(movie.url);
+    const video = page.locator('video');
+    await video.evaluate(v => {
+      const canvas = document.createElement('canvas');
+      const c = canvas.getContext('2d');
+      setInterval(() => c.fillRect(0, 0, canvas.width, canvas.height), 50);
+      v.srcObject = canvas.captureStream(20);
+      Object.defineProperty(document, 'fullscreenElement', { value: v, configurable: true });
+    });
+    await beginPlayback(video);
+    return video;
+  }
+
+  test('recovers a paused fullscreen player without seeking or overriding a manual pause', async () => {
+    const video = await livePlayer();
+    assert.equal((await playbackStatus(video)).muted, false);
+    await video.evaluate(v => v.pause());
+    assert.equal((await playbackStatus(video)).paused, true);
+    assert.equal(await recoverPlayback(page, video, movie), true);
+    assert.equal((await playbackStatus(video)).paused, false);
+    await video.evaluate(v => document.addEventListener('keydown', () => v.pause(), { once: true }));
+    await page.keyboard.press('Space');
+    await page.waitForFunction(() => document.querySelector('video').watchbotPlayback.manual);
+    assert.equal((await playbackStatus(video)).manual, true);
+    assert.equal(await recoverPlayback(page, video, movie), false);
+    assert.equal((await playbackStatus(video)).paused, true);
+  });
+
+  test('never resumes after an access prompt, an ended title or loss of fullscreen', async () => {
+    const video = await livePlayer();
+    await video.evaluate(v => {
+      v.pause();
+      document.body.insertAdjacentHTML('beforeend', '<button class="login_btn">Sign in</button>');
+    });
+    await assert.rejects(recoverPlayback(page, video, movie), /Sign in/);
+    await video.evaluate(v => {
+      document.querySelector('.login_btn').remove();
+      Object.defineProperty(v, 'ended', { value: true, configurable: true });
+    });
+    assert.equal(await playbackStatus(video), null);
+    assert.equal(await recoverPlayback(page, video, movie), false);
+    await video.evaluate(v => { delete v.ended; delete document.fullscreenElement; });
+    assert.equal(await playbackStatus(video), null);
+    assert.equal(await recoverPlayback(page, video, movie), false);
   });
 
   test('prefers 1080p and leaves a decoded video paused at the start', async () => {

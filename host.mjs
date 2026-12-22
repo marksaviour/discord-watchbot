@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import { prepare, search } from './moviebox.mjs';
+import { beginPlayback, playbackStatus, prepare, recoverPlayback, search } from './moviebox.mjs';
 import { voiceControls, voiceReader, waitForDesktop } from './discord.mjs';
 
 const site = 'https://www.movieboxpro.app';
@@ -9,8 +9,11 @@ export async function openPlayer(directory, executablePath) {
   const context = await chromium.launchPersistentContext(directory, {
     executablePath,
     headless: false,
+    env: { ...process.env, PULSE_SINK: 'player' },
     viewport: null,
-    args: ['--kiosk', '--autoplay-policy=no-user-gesture-required',
+    // Discord's Linux app picker matches PulseAudio streams by the process
+    // owning the selected window. Keep this dedicated browser's audio there.
+    args: ['--kiosk', '--autoplay-policy=no-user-gesture-required', '--disable-features=AudioServiceOutOfProcess',
       '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling'],
   });
   const page = context.pages()[0] ?? await context.newPage();
@@ -45,6 +48,9 @@ export function createHost(page, getDesktop, config) {
   let lastProgress;
   let position;
   let started;
+  let title;
+  let retries;
+  let lastCondition;
   let faulted = false;
 
   const allowMediaOnly = route => {
@@ -69,6 +75,7 @@ export function createHost(page, getDesktop, config) {
     } finally {
       call = undefined;
       player = undefined;
+      title = undefined;
     }
   }
 
@@ -89,21 +96,18 @@ export function createHost(page, getDesktop, config) {
       stage = 'fullscreen setup';
       page.context().on('page', closePopup);
       await page.route('**/*', allowMediaOnly);
-      const title = await focusVideo(page, player);
+      const windowTitle = await focusVideo(page, player);
       stage = 'voice connection';
       await desktop.bringToFront();
       await call.join();
       stage = 'screen sharing';
-      const setting = await call.share(title);
+      const setting = await call.share(windowTitle);
       stage = 'playback';
       await page.bringToFront();
-      const size = await player.evaluate(async video => {
-        if (document.fullscreenElement !== video) throw new Error('Lost fullscreen.');
-        video.muted = false;
-        video.volume = 1;
-        await video.play();
-        return { width: video.videoWidth, height: video.videoHeight };
-      });
+      const size = await beginPlayback(player);
+      title = result;
+      retries = [];
+      lastCondition = undefined;
       position = 0;
       started = lastProgress = Date.now();
       return { ...size, setting };
@@ -119,13 +123,25 @@ export function createHost(page, getDesktop, config) {
     if (!call || !player || Date.now() - started > 6 * 60 * 60_000) return false;
     try {
       if (!(await call.live()) || new URL(page.url()).origin !== site) return false;
-      const current = await player.evaluate(video =>
-        video.ended || document.fullscreenElement !== video ? null : video.currentTime,
-      undefined, { timeout: 2000 });
-      if (current === null) return false;
-      if (current > position) lastProgress = Date.now();
-      position = current;
-      return Date.now() - lastProgress < 90_000;
+      const status = await playbackStatus(player);
+      if (!status) return false;
+      const now = Date.now();
+      if (status.time > position) lastProgress = now;
+      position = status.time;
+      if (now - lastProgress >= 90_000) return false;
+      const condition = status.manual ? 'manual pause' : !status.ready ? 'buffering'
+        : status.paused ? 'paused' : status.muted ? 'muted' : 'playing';
+      if (condition !== lastCondition) console.log(`Player state: ${condition}.`);
+      lastCondition = condition;
+      if (condition === 'paused') {
+        retries = retries.filter(t => now - t < 60_000);
+        if (retries.length < 3 && now - (retries.at(-1) ?? -Infinity) >= 5000) {
+          retries.push(now);
+          await page.bringToFront();
+          if (await recoverPlayback(page, player, title)) console.log('Resumed unexpected player pause.');
+        }
+      }
+      return true;
     } catch {
       return false;
     }
