@@ -115,7 +115,7 @@ test('only supported components defer an update to the existing prompt', async (
 });
 
 test('shared playback controls queue each click and defer a private reply for the member', async () => {
-  for (const action of ['pause', 'play', 'back', 'skip', 'double', 'normal', 'stop']) {
+  for (const action of ['pause', 'play', 'back', 'skip', 'double', 'normal', 'captions', 'nocaptions', 'stop']) {
     const { handle, calls } = fixture({ state: 'running' });
     const data = { component_type: 2, custom_id: `watch:${action}:${watch.id}` };
     const event = signed({ ...control, data });
@@ -156,6 +156,7 @@ test('malformed controls and panels from other authors are rejected before AWS c
     { data: { ...control.data, component_type: 3 } },
     { data: { ...control.data, custom_id: 'watch:play:123' } },
     { data: { ...control.data, custom_id: `watch:play:${watch.id}:extra` } },
+    { data: { ...control.data, custom_id: `watch:captions:fr:${watch.id}` } },
     { data: { ...control.data, custom_id: `watch:unknown:${watch.id}` } },
     { data: { ...control.data, custom_id: [control.data.custom_id] } },
     { member: undefined },

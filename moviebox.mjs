@@ -146,8 +146,21 @@ export async function prepare(page, result, { season = 1, episode = 1 } = {}) {
 export async function beginPlayback(player) {
   return player.evaluate(async video => {
     if (document.fullscreenElement !== video) throw new Error('Lost fullscreen.');
-    const state = { lastInput: -Infinity, manual: false, hold: false };
+    const state = { lastInput: -Infinity, manual: false, hold: false, captionTrack: null };
     video.watchbotPlayback = state;
+    // MovieBoxPro can remember the previous selection or add a default
+    // track late. Only an explicit selection is shown in this stream.
+    state.syncCaptions = () => {
+      if (video.watchbotPlayback !== state) return;
+      for (const track of video.textTracks) {
+        if (track.kind !== 'captions' && track.kind !== 'subtitles') continue;
+        if (track === state.captionTrack) {
+          if (track.mode !== 'showing') track.mode = 'showing';
+        } else if (track.mode === 'showing') track.mode = 'hidden';
+      }
+    };
+    video.textTracks.addEventListener('change', state.syncCaptions);
+    state.syncCaptions();
     const input = event => {
       if (event.isTrusted) state.lastInput = performance.now();
     };
@@ -171,6 +184,79 @@ export async function beginPlayback(player) {
   });
 }
 
+// Runs in the video frame. MovieBoxPro loads a native track in hidden mode
+// and draws its own subtitles outside the video. Only the native renderer
+// is visible when the video itself is fullscreen.
+async function setCaptions(video, enabled) {
+  const state = video.watchbotPlayback;
+  function checkPlayer() {
+    if (!state || video.watchbotPlayback !== state || !video.isConnected ||
+        video.ended || video.error || document.fullscreenElement !== video) {
+      throw new Error('The active player is unavailable.');
+    }
+  }
+  checkPlayer();
+  const english = code => /^(?:en|eng|english)(?:[-_][a-z0-9]+)*$/i.test(code?.trim());
+  const englishTracks = () => [...video.textTracks].filter(track => {
+    if (!['subtitles', 'captions'].includes(track.kind)) return false;
+    if (track.language.trim()) return english(track.language);
+    return /^(?:english|eng|en)(?:$|\s|[-_(\[])/i.test(track.label.trim());
+  });
+  const loaded = () => englishTracks().find(track => track.cues?.length);
+  async function waitFor(find, timeout) {
+    const deadline = performance.now() + timeout;
+    do {
+      checkPlayer();
+      const match = find();
+      if (match) return match;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } while (performance.now() < deadline);
+    return null;
+  }
+
+  async function loadEnglish() {
+    const existing = loaded();
+    if (existing) return existing;
+    // Subtitles supplied as <track> elements may not start loading until
+    // enabled. Keep them hidden until there are actual cues to show.
+    const native = englishTracks()[0];
+    if (native) {
+      native.mode = 'hidden';
+      const ready = await waitFor(loaded, 1500);
+      if (ready) return ready;
+    }
+
+    const root = video.closest('.video-js');
+    const button = root?.querySelector('button.vjs-cc-button');
+    if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') return null;
+    const open = () => root.querySelector('.subtitle_con')?.getClientRects().length;
+    if (!open()) button.click();
+    try {
+      const language = await waitFor(() => [...root.querySelectorAll('.subtitle_con .list_scroll p')]
+        .find(el => english(el.dataset.val || el.textContent)), 1800);
+      if (!language) return loaded();
+      if (!language.classList.contains('active3')) language.click();
+      const entry = await waitFor(() => [...root.querySelectorAll('.subtitle_con .right2 li[data-lang]')]
+        .find(el => english(el.dataset.lang) && el.getClientRects().length), 1000);
+      const current = loaded();
+      if (!entry || current) return current;
+      entry.click();
+      return await waitFor(loaded, 4000);
+    } finally {
+      if (video.watchbotPlayback === state && open()) button.click();
+    }
+  }
+
+  const track = enabled ? await loadEnglish() : null;
+  checkPlayer();
+  state.captionTrack = track;
+  state.syncCaptions();
+  return {
+    paused: video.paused, rate: video.playbackRate, time: video.currentTime,
+    captions: track?.mode === 'showing',
+  };
+}
+
 export async function playbackStatus(player) {
   return player.evaluate(video => {
     const state = video.watchbotPlayback;
@@ -184,6 +270,9 @@ export async function playbackStatus(player) {
 
 export async function controlPlayback(page, player, result, action) {
   await checkPage(page, new URL(result.url));
+  if (action === 'captions' || action === 'nocaptions') {
+    return player.evaluate(setCaptions, action === 'captions', { timeout: 10_000 });
+  }
   return player.evaluate(async (video, action) => {
     const state = video.watchbotPlayback;
     if (!state || video.ended || video.error || document.fullscreenElement !== video) {

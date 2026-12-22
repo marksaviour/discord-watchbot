@@ -102,6 +102,136 @@ describe('MovieBoxPro browser UI', { skip: !process.env.CHROME_PATH }, () => {
     return video;
   }
 
+  async function addTrack(video, kind, label, language) {
+    await video.evaluate((v, args) => {
+      const track = v.addTextTrack(...args);
+      track.mode = 'hidden';
+      track.addCue(new VTTCue(0, 100, 'Sample'));
+    }, [kind, label, language]);
+  }
+
+  for (const [kind, label, language] of [
+    ['subtitles', 'US', 'en-US'],
+    ['captions', 'CC', 'eng'],
+    ['subtitles', 'English', ''],
+  ]) {
+    test(`toggles native English ${kind} by ${language || 'label'} while paused at 2×`, async () => {
+      const video = await livePlayer();
+      const control = action => controlPlayback(page, video, movie, action);
+      // captureStream is real-time, so model the playback rate of an on-demand film.
+      await video.evaluate(v => Object.defineProperty(v, 'playbackRate', { value: 1, writable: true }));
+      await control('pause');
+      const { time } = await control('double');
+      await addTrack(video, 'metadata', 'English', 'en');
+      await addTrack(video, 'subtitles', 'Spanish', 'es');
+      await addTrack(video, kind, label, language);
+      for (const action of ['captions', 'nocaptions']) {
+        const captions = action === 'captions';
+        assert.deepEqual(await control(action), { paused: true, rate: 2, time, captions });
+        const modes = await video.evaluate(v => Array.from(v.textTracks, track => track.mode));
+        assert.equal(modes[0], 'hidden');
+        assert.notEqual(modes[1], 'showing');
+        assert.equal(modes[2] === 'showing', captions);
+        assert.equal(await recoverPlayback(page, video, movie), false);
+      }
+    });
+  }
+
+  test('an explicit non-English code wins over the label and a later English track can be retried', async () => {
+    const video = await livePlayer();
+    const show = () => controlPlayback(page, video, movie, 'captions');
+    await addTrack(video, 'subtitles', 'English', 'fr');
+    await addTrack(video, 'metadata', 'English', 'en');
+    const unavailable = await show();
+    assert.equal(unavailable.captions, false);
+    assert.equal(unavailable.paused, false);
+    assert.notEqual(await video.evaluate(v => v.textTracks[0].mode), 'showing');
+    await addTrack(video, 'captions', 'English', 'en');
+    assert.equal((await show()).captions, true);
+    assert.equal(await video.evaluate(v => v.textTracks[2].mode), 'showing');
+    assert.equal(await video.evaluate(v => v.textTracks[1].mode), 'hidden');
+  });
+
+  test('caption controls leave tracks alone after fullscreen is lost', async () => {
+    const video = await livePlayer();
+    await addTrack(video, 'captions', 'English', 'en');
+    await video.evaluate(() => { delete document.fullscreenElement; });
+    for (const action of ['captions', 'nocaptions']) {
+      await assert.rejects(controlPlayback(page, video, movie, action), /unavailable/);
+    }
+    assert.equal(await video.evaluate(v => v.textTracks[0].mode), 'hidden');
+  });
+
+  test('loads an English track from the MovieBoxPro CC menu and renders it in fullscreen', async () => {
+    const video = await livePlayer();
+    const control = action => controlPlayback(page, video, movie, action);
+    await video.evaluate(v => {
+      const root = document.createElement('div');
+      root.className = 'video-js';
+      v.before(root);
+      root.append(v);
+      root.insertAdjacentHTML('beforeend', `
+        <button class="vjs-cc-button">CC</button>
+        <div class="subtitle_con" hidden>
+          <div class="list_scroll">
+            <p data-val="French" class="active3">French</p>
+            <p data-val="English">English</p>
+          </div>
+          <div class="right2">
+            <ul><li data-lang="fr">French</li></ul>
+            <ul hidden><li data-lang="en">English</li></ul>
+          </div>
+        </div>`);
+      const menu = root.querySelector('.subtitle_con');
+      window.clicks = [];
+      root.querySelector('button').onclick = () => { menu.hidden = !menu.hidden; };
+      menu.querySelector('[data-val=English]').onclick = () => {
+        window.clicks.push('English');
+        setTimeout(() => { menu.querySelector('ul[hidden]').hidden = false; }, 120);
+      };
+      menu.querySelector('[data-lang=fr]').onclick = () => window.clicks.push('fr');
+      menu.querySelector('[data-lang=en]').onclick = () => {
+        window.clicks.push('en');
+        menu.hidden = true;
+        const track = v.addTextTrack('subtitles', 'English', 'en');
+        track.mode = 'hidden';
+        setTimeout(() => track.addCue(new VTTCue(0, 100, 'Sample')), 150);
+      };
+    });
+    const { time } = await control('pause');
+    assert.deepEqual(await control('captions'), { time, paused: true, rate: 1, captions: true });
+    assert.equal(await video.evaluate(v => v.textTracks[0].mode), 'showing');
+    assert.equal((await control('nocaptions')).captions, false);
+    assert.equal(await video.evaluate(v => v.textTracks[0].mode), 'hidden');
+    assert.equal((await control('captions')).captions, true);
+    assert.deepEqual(await page.evaluate(() => window.clicks), ['English', 'en']);
+  });
+
+  test('a remembered foreign track stays hidden and the CC menu closes if English is unavailable', async () => {
+    const video = await livePlayer();
+    await video.evaluate(v => {
+      const track = v.addTextTrack('subtitles', 'Spanish', 'es');
+      track.mode = 'showing';
+      track.addCue(new VTTCue(0, 100, 'Sample'));
+      v.parentElement.classList.add('video-js');
+      v.insertAdjacentHTML('afterend', `
+        <button class="vjs-cc-button">CC</button>
+        <div class="subtitle_con" hidden>
+          <div class="list_scroll"><p data-val="Spanish">Spanish</p></div>
+          <div class="right2"><ul><li data-lang="es">Spanish</li></ul></div>
+        </div>`);
+      const menu = document.querySelector('.subtitle_con');
+      document.querySelector('button').onclick = () => { menu.hidden = !menu.hidden; };
+      menu.onclick = () => { window.wrongLanguage = true; };
+    });
+    await page.waitForFunction(() => document.querySelector('video').textTracks[0].mode === 'hidden');
+    const status = await controlPlayback(page, video, movie, 'captions');
+    assert.equal(status.captions, false);
+    assert.equal(status.paused, false);
+    assert.equal(await page.locator('.subtitle_con').isVisible(), false);
+    assert.equal(await page.evaluate(() => window.wrongLanguage), undefined);
+  });
+
   test('recovers a paused fullscreen player without seeking or overriding a manual pause', async () => {
     const video = await livePlayer();
     assert.equal((await playbackStatus(video)).muted, false);

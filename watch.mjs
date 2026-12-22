@@ -22,7 +22,7 @@ function prompt(request, voiceId) {
   };
 }
 
-const controlId = /^watch:(pause|play|back|skip|double|normal|stop):(\d{17,20})$/;
+const controlId = /^watch:(pause|play|back|skip|double|normal|captions|nocaptions|stop):(\d{17,20})$/;
 
 export function isPlaybackControl(data) {
   return controlId.test(data?.custom_id);
@@ -43,15 +43,19 @@ function controlsLink(stream, { guild_id, channel_id }) {
 }
 
 function panel(stream, voiceId, ended) {
-  const { title, paused, rate, time, sessionId } = stream;
+  const { title, paused, rate, time, sessionId, captions } = stream;
   if (ended) return { content: `${title}\nStream ended.`, components: [] };
   const rows = [
     [['pause', 'Pause', 2], ['play', 'Play', 3], ['back', 'Back 15s', 2], ['skip', 'Skip 15s', 2]],
-    [rate === 2 ? ['normal', '1×', 1] : ['double', '2×', 1], ['stop', 'Stop', 4]],
+    [
+      rate === 2 ? ['normal', '1×', 1] : ['double', '2×', 1],
+      captions ? ['nocaptions', 'Hide captions', 2] : ['captions', 'Show captions', 2],
+      ['stop', 'Stop', 4],
+    ],
   ];
   const state = paused ? `Paused at ${timestamp(time)}` : 'Playing';
   return {
-    content: `${title}\n${state} in <#${voiceId}> · ${rate}× · ${stream.setting}`,
+    content: `${title}\n${state} in <#${voiceId}> · ${rate}× · ${stream.setting} · English captions ${captions ? 'on' : 'off'}`,
     components: rows.map(actions => ({
       type: 1,
       components: actions.map(([action, label, style]) => ({
@@ -132,11 +136,18 @@ export function createWatch(host, voiceId, sendPanel) {
       await stop();
       return { content: 'Stream stopped.' };
     }
-    const { paused, rate, time } = await host.control(action);
+    const { paused, rate, time, captions = stream.captions } = await host.control(action);
     stream.handled.add(interaction.id);
-    const changed = stream.paused !== paused || stream.rate !== rate || (paused && stream.time !== time);
-    Object.assign(stream, { paused, rate, time });
+    const changed = stream.paused !== paused || stream.rate !== rate || stream.captions !== captions ||
+      (paused && stream.time !== time);
+    Object.assign(stream, { paused, rate, time, captions });
     if (changed || stream.failures) await publish(stream);
+    if (action === 'captions' && !captions) {
+      return { content: 'English captions are unavailable for this title right now. You can try again.' };
+    }
+    if (action === 'captions' || action === 'nocaptions') {
+      return { content: `English captions are ${captions ? 'on' : 'off'} for everyone.` };
+    }
     return { content: `${paused ? 'Paused' : 'Playing'} at ${timestamp(time)} · ${rate}×.` };
   }
 
@@ -206,7 +217,7 @@ export function createWatch(host, voiceId, sendPanel) {
     });
     session = {
       owner: user, sessionId: id, title: describe(request), setting: result.setting,
-      paused: false, rate: 1, time: 0, handled: new Set(), failures: 0,
+      paused: false, rate: 1, time: 0, captions: result.captions === true, handled: new Set(), failures: 0,
     };
     pending.clear();
     await publish(session);

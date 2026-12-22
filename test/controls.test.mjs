@@ -32,6 +32,7 @@ function fixture() {
       if (action === 'normal') playback.rate = 1;
       if (action === 'back') playback.time = Math.max(0, playback.time - 15);
       if (action === 'skip') playback.time += 15;
+      if (action === 'captions' || action === 'nocaptions') return { ...playback, captions: action === 'captions' };
       return { ...playback };
     },
     async isPlaying() { return true; },
@@ -85,7 +86,7 @@ test('only a successful private confirmation publishes the shared controls', asy
   assert.equal(panels[0].messageId, undefined);
   assert.equal(panels[0].sessionId, confirm.id);
   assert.match(panels[0].body.content, /Arrival/);
-  for (const action of ['pause', 'play', 'back', 'skip', 'double', 'stop']) buttonId(panels[0], action);
+  for (const action of ['pause', 'play', 'back', 'skip', 'double', 'captions', 'stop']) buttonId(panels[0], action);
 });
 
 test('a failed stream start leaves the shared channel clear', async () => {
@@ -106,7 +107,7 @@ test('a later /watch links a second member to the current shared panel', async (
   assert.ok(result.content.includes(`https://discord.com/channels/888888888888888888/777777777777777777/${first.id}`));
   assert.equal(panels.length, 1);
   assert.deepEqual(first.body.components.map(row => row.components.map(b => b.label)), [
-    ['Pause', 'Play', 'Back 15s', 'Skip 15s'], ['2×', 'Stop'],
+    ['Pause', 'Play', 'Back 15s', 'Skip 15s'], ['2×', 'Show captions', 'Stop'],
   ]);
 });
 
@@ -124,6 +125,55 @@ test('another member can toggle playback and speed on the same panel', async () 
     buttonId(update, nextAction);
   }
   assert.deepEqual(actions, ['start', 'pause', 'play', 'double', 'normal']);
+});
+
+test('a viewer can show and hide English captions for everyone without changing playback', async () => {
+  const { bot, actions, panels, start, click } = fixture();
+  const first = await start();
+  assert.match(first.body.content, /English captions off/);
+  for (const action of ['pause', 'double', 'skip']) await bot.handle(click(action));
+  const show = click('captions');
+  assert.match((await bot.handle(show)).content, /English captions are on for everyone/);
+  const enabled = panels.at(-1);
+  assert.equal(enabled.messageId, first.id);
+  assert.match(enabled.body.content, /Paused at 00:15 .*2×.*English captions on/);
+  assert.equal(enabled.body.components[1].components[1].label, 'Hide captions');
+  await bot.handle(structuredClone(show));
+  assert.equal(panels.at(-1), enabled);
+  await bot.handle(click('skip'));
+  assert.match(panels.at(-1).body.content, /Paused at 00:30 .*English captions on/);
+  assert.match((await bot.handle(click('nocaptions'))).content, /English captions are off for everyone/);
+  assert.match(panels.at(-1).body.content, /Paused at 00:30 .*2×.*English captions off/);
+  buttonId(panels.at(-1), 'captions');
+  assert.deepEqual(actions, ['start', 'pause', 'double', 'skip', 'captions', 'skip', 'nocaptions']);
+});
+
+test('unavailable English captions leave the stream active and the panel ready for a retry', async () => {
+  const { bot, host, panels, start, click } = fixture();
+  const first = await start();
+  const control = host.control;
+  host.control = async () => ({ paused: false, rate: 1, time: 12, captions: false });
+  const reply = await bot.handle(click('captions'));
+  assert.match(reply.content, /English captions are unavailable/);
+  assert.equal(bot.active, true);
+  assert.equal(panels.at(-1), first);
+  host.control = control;
+  await bot.handle(click('captions'));
+  assert.match(panels.at(-1).body.content, /English captions on/);
+});
+
+test('the first panel reflects the caption state reported by the host for each stream', async () => {
+  const { bot, host, start, click } = fixture();
+  const original = host.start;
+  host.start = async () => ({ ...await original(), captions: true });
+  const enabled = await start();
+  assert.match(enabled.body.content, /English captions on/);
+  buttonId(enabled, 'nocaptions');
+  await bot.handle(click('stop'));
+  host.start = original;
+  const current = await start();
+  assert.match(current.body.content, /English captions off/);
+  assert.match((await bot.handle(click('nocaptions', enabled))).content, /stream has ended/);
 });
 
 test('redelivery of a skip advances once while a new click advances again', async () => {

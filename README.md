@@ -11,7 +11,10 @@ Once playback starts, Watchbot posts the confirmed title and one shared control 
 | Back 15s | Rewinds 15 seconds or to the start, even while paused. |
 | Skip 15s | Advances up to 15 seconds, even while paused. |
 | 2× / 1× | Switches between double and normal speed. The button shows the available action. |
+| Show captions / Hide captions | Turns English captions on or off for everyone. Each stream starts with captions off. |
 | Stop | Ends the stream for everyone, leaves voice and removes the controls. |
+
+Watchbot uses English subtitles or closed captions supplied by the player. If no English track loads, the person who clicked gets a private notice and can retry. The video keeps its current playback speed and pause state.
 
 Each click gets a private response. The separate `/stop` command remains available to the requester and administrators. A deliberate pause is exempt from the 90-second stall timeout. The six-hour session limit still applies.
 
