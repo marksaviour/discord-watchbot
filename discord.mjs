@@ -50,6 +50,15 @@ export function voiceControls(page, { guild, channel }, readState) {
 
   async function join() {
     if (await disconnect.isVisible()) throw new Error('The streamer is already in a call.');
+    // Discord sometimes asks for feedback after a previous call. Leave the
+    // rating and "don't show again" preference untouched.
+    const survey = page.getByRole('dialog').filter({
+      hasText: /\bcall\b/i, has: page.locator('[class*="emojiContainer"]'),
+    });
+    if (await survey.isVisible()) {
+      await page.keyboard.press('Escape');
+      await survey.waitFor({ state: 'hidden' });
+    }
     if (!(await voice.isVisible())) await server.click();
     await voice.waitFor();
     // The configured channel ID must be visible in this server.
@@ -62,37 +71,145 @@ export function voiceControls(page, { guild, channel }, readState) {
     await waitForState(state => state?.channel_id === channel && !state.self_stream);
   }
 
-  async function share(title) {
-    await page.getByRole('button', { name: /^(?:Share Your Screen|Screen Share|Share Screen)$/i })
-      .first().click();
-    await dialog.waitFor();
-    const apps = dialog.getByText(/^Applications$/i);
-    if (await apps.isVisible()) await apps.click();
-    const match = dialog.getByText(title, { exact: false });
-    await match.click();
-    const next = dialog.getByRole('button', { name: /^Next$/i });
-    if (await next.isVisible()) await next.click();
-
-    const quality = dialog.getByText(/^1080p?$/i);
-    const rate = dialog.getByText(/^60(?:\s*FPS)?$/i);
-    for (const option of [quality, rate]) {
-      await option.click();
-      const unavailable = await option.evaluate(el =>
-        Boolean(el.closest('[aria-disabled=true], [disabled], [aria-checked=false], [aria-pressed=false]')));
-      if (unavailable) throw new Error('Nitro quality setting unavailable.');
+  async function openPicker() {
+    const shareLabel = /^(?:Share Your Screen|Screen Share|Share Screen)$/i;
+    const named = page.getByRole('button', { name: shareLabel }).first();
+    if (await named.isVisible()) {
+      await named.click();
+    } else {
+      // Some Discord builds give the icon a description only on hover. Bind
+      // the tooltip to its own button so a stale tooltip can't select a neighbor.
+      const panel = page.locator('section').filter({ has: disconnect }).last();
+      const icons = panel.locator('button:not([aria-label]):visible');
+      await icons.first().waitFor();
+      let found = false;
+      for (const icon of await icons.all()) {
+        await icon.hover();
+        const tooltip = page.getByRole('tooltip').filter({ hasText: shareLabel }).first();
+        if (!await tooltip.waitFor({ timeout: 750 }).then(() => true, () => false)) continue;
+        const id = await tooltip.getAttribute('id');
+        if (!id) continue;
+        const linked = icon.and(panel.locator(`button[aria-describedby=${JSON.stringify(id)}]`));
+        if (await linked.isVisible()) {
+          await linked.click();
+          found = true;
+          break;
+        }
+      }
+      if (!found) throw new Error('Discord screen sharing control unavailable.');
     }
-    const audio = dialog.getByRole('switch', { name: /audio|sound/i })
-      .or(dialog.getByRole('checkbox', { name: /audio|sound/i })).first();
-    if (await audio.isVisible() && !(await audio.isChecked())) await audio.click();
-    await dialog.getByRole('button', { name: /^Go Live$/i }).click();
-    await dialog.waitFor({ state: 'hidden' });
-    await waitForState(isLive);
+    await dialog.waitFor();
+    if (await dialog.getByText(/^Screen Sharing Unavailable$/i).isVisible()) {
+      throw new Error('Discord desktop screen capture unavailable.');
+    }
+  }
+
+  // In the single-step picker clicking a source starts a broadcast immediately.
+  // Check the settings summary first. The HD control can advertise Nitro even
+  // when its aria-disabled flag is false.
+  async function pickerQuality() {
+    const hd = dialog.getByRole('button', { name: /^HD$/i });
+    const sd = dialog.getByRole('button', { name: /^SD$/i });
+    const upgrade = dialog.getByRole('button', { name: /^Get Nitro$/i });
+    const high = dialog.getByText(/^1080p$/i);
+    const fast = dialog.getByText(/^60\s*fps$/i);
+    if (await high.isVisible() && await fast.isVisible()) return '1080p/60 fps';
+    if (await hd.isVisible() && await hd.isEnabled() && !await upgrade.isVisible() &&
+        await hd.getAttribute('aria-pressed') !== 'true') {
+      await hd.click();
+      await high.waitFor({ timeout: 1800 }).catch(() => {});
+      if (await high.isVisible() && await fast.isVisible()) return '1080p/60 fps';
+    }
+    if (await sd.isVisible() && await sd.getAttribute('aria-pressed') !== 'true') await sd.click();
+    await dialog.getByText(/^720p$/i).waitFor();
+    await dialog.getByText(/^30\s*fps$/i).waitFor();
+    return '720p/30 fps';
+  }
+
+  async function pickerAudio(options) {
+    await options.click();
+    const menu = page.getByRole('menu').last();
+    await menu.waitFor();
+    const mute = menu.getByRole('menuitemcheckbox', { name: /^Mute stream audio$/i });
+    if (await mute.isVisible() && await mute.isChecked()) {
+      await mute.click();
+      if (await mute.isVisible() && await mute.isChecked()) throw new Error('Stream audio muted.');
+    }
+    if (await menu.isVisible()) await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+  }
+
+  async function share(title) {
+    let stage = 'picker';
+    try {
+      await openPicker();
+      stage = 'window';
+      const tab = dialog.getByRole('tab', { name: /^Applications$/i });
+      if (await tab.isVisible()) {
+        if (await tab.getAttribute('aria-selected') !== 'true') await tab.click();
+      } else {
+        const apps = dialog.getByText(/^Applications$/i);
+        if (await apps.isVisible()) await apps.click();
+      }
+      const match = dialog.getByText(title, { exact: false });
+      await match.waitFor();
+      const options = dialog.getByRole('button', { name: /^Options$/i });
+      if (await options.isVisible()) {
+        stage = 'quality';
+        const setting = await pickerQuality();
+        stage = 'audio';
+        await pickerAudio(options);
+        stage = 'window';
+        if (await tab.getAttribute('aria-selected') !== 'true') throw new Error('Applications tab lost.');
+        await match.click();
+        stage = 'go-live';
+        await dialog.waitFor({ state: 'hidden' });
+        stage = 'verification';
+        await waitForState(isLive);
+        return setting;
+      }
+
+      // Older clients show the quality controls and Go Live after selection.
+      await match.click();
+      const next = dialog.getByRole('button', { name: /^Next$/i });
+      if (await next.isVisible()) await next.click();
+
+      stage = 'quality';
+      const quality = dialog.getByText(/^1080p?$/i);
+      const rate = dialog.getByText(/^60(?:\s*FPS)?$/i);
+      for (const option of [quality, rate]) {
+        await option.click();
+        const unavailable = await option.evaluate(el =>
+          Boolean(el.closest('[aria-disabled=true], [disabled], [aria-checked=false], [aria-pressed=false]')));
+        if (unavailable) throw new Error('Nitro quality setting unavailable.');
+      }
+      stage = 'audio';
+      const audio = dialog.getByRole('switch', { name: /audio|sound/i })
+        .or(dialog.getByRole('checkbox', { name: /audio|sound/i })).first();
+      if (await audio.isVisible() && !(await audio.isChecked())) await audio.click();
+      stage = 'go-live';
+      await dialog.getByRole('button', { name: /^Go Live$/i }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      stage = 'verification';
+      await waitForState(isLive);
+      return '1080p/60 fps';
+    } catch (error) {
+      console.warn(`Discord sharing stopped at ${stage}.`);
+      if (Object.isExtensible(error)) error.shareStage = stage;
+      throw error;
+    }
   }
 
   async function leave() {
     if (!joined) return;
-    if (await dialog.isVisible()) await page.keyboard.press('Escape');
-    if (await disconnect.isVisible()) await disconnect.click();
+    // Options and its submenus sit above the picker. Escape closes one layer
+    // at a time, and the disconnect button stays visible behind all of them.
+    const overlay = page.locator('[role="menu"]:visible, [role="dialog"]:visible, dialog[open]:visible');
+    for (let i = 0; i < 4 && await overlay.count(); i++) {
+      await page.keyboard.press('Escape');
+      await sleep(250);
+    }
+    if (await disconnect.isVisible()) await disconnect.click({ timeout: 5000 });
     await disconnect.waitFor({ state: 'hidden' });
     await waitForState(state => !state?.channel_id);
     joined = false;

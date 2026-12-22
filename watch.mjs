@@ -22,9 +22,37 @@ function prompt(request, voiceId) {
   };
 }
 
-export function watchErrorReply(data, errorName) {
-  if (data.custom_id?.startsWith('watch:confirm:') && errorName === 'ParameterNotFound') {
-    return { content: 'The bot’s streaming credential is missing. A server administrator must configure it before you can stream.' };
+// Only fixed descriptions are safe to send. Browser errors may include session URLs.
+const setupFailures = new Map([
+  ['Discord sign-in', 'Watchbot couldn’t verify the Discord desktop sign-in.'],
+  ['voice credential lookup', 'Watchbot couldn’t load the bot’s streaming credential.'],
+  ['MovieBoxPro player preparation', 'Watchbot couldn’t prepare the MovieBoxPro player.'],
+  ['fullscreen setup', 'Watchbot couldn’t put the MovieBoxPro player in fullscreen.'],
+  ['voice connection', 'Watchbot couldn’t confirm the Discord voice connection.'],
+  ['playback', 'Watchbot couldn’t resume playback in MovieBoxPro.'],
+]);
+
+const shareFailures = new Map([
+  ['picker', 'Discord couldn’t open the screen sharing controls.'],
+  ['window', 'Discord couldn’t select the player window to share.'],
+  ['quality', 'Discord couldn’t set the stream quality.'],
+  ['audio', 'Discord couldn’t finish setting up shared audio.'],
+  ['go-live', 'Discord couldn’t complete the Go Live step.'],
+  ['verification', 'Watchbot couldn’t verify the Discord stream.'],
+]);
+
+export function watchErrorReply(data, error) {
+  if (data.custom_id?.startsWith('watch:confirm:')) {
+    const name = typeof error === 'string' ? error : error?.name;
+    if (name === 'ParameterNotFound') {
+      return { content: 'The bot’s streaming credential is missing. A server administrator must configure it before you can stream.' };
+    }
+    if (error?.streamStage === 'screen sharing') {
+      const detail = shareFailures.get(error.shareStage) ?? 'Discord couldn’t share the player window.';
+      return { content: `MovieBoxPro prepared the video. ${detail}` };
+    }
+    const content = setupFailures.get(error?.streamStage);
+    if (content) return { content };
   }
   const activity = data.name === 'watch' ? 'title search' : 'stream setup';
   return { content: `Could not complete ${activity}. Please try again or ask a server administrator for help.` };
@@ -98,7 +126,7 @@ export function createWatch(host, voiceId) {
     owner = user;
     pending.clear();
     return {
-      content: `Streaming ${describe(request)} in <#${voiceId}>.\nSource ${result.width}×${result.height} · Discord setting 1080p/60 fps. Use /stop to finish.`,
+      content: `Streaming ${describe(request)} in <#${voiceId}>.\nSource ${result.width}×${result.height} · Discord setting ${result.setting}. Use /stop to finish.`,
     };
   }
 

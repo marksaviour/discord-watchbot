@@ -40,7 +40,9 @@ For playback, complete steps 4 and 5 above, including the endpoint and streaming
 
 ## Playback and cost
 
-Lambda verifies Discord's signature and checks the server and channel. It puts the request on an encrypted FIFO queue and starts the EC2 instance if needed. Allow time for a cold start. MovieBoxPro search uses the signed-in browser. On confirmation the desktop selects the named player window, requests 1080p and 60 fps, then checks Discord's `self_stream` flag before resuming the video. The player favors a 1080p source when available. Source resolution and frame rate can differ from the Discord settings.
+Lambda verifies Discord's signature and checks the server and channel. It puts the request on an encrypted FIFO queue and starts the EC2 instance if needed. Allow time for a cold start. MovieBoxPro search uses the signed-in browser.
+
+On confirmation, Watchbot pauses the first frame and gives the player window a unique name. In Discord's single-step picker it checks quality and stream audio before selecting that window, since selection starts sharing immediately. It prefers 1080p at 60 fps and uses 720p at 30 fps when HD is locked. No subscription purchase is required for the lower setting. Watchbot checks Discord's `self_stream` flag before resuming the video. Its reply shows the source dimensions and the selected Discord quality separately. Actual viewer quality and audio need verification on a receiving device.
 
 One session runs at a time. The worker ends playback on disconnect, completion, a 90-second stall or the six-hour limit. The EC2 host stops after ten idle minutes. The first startup allows 45 minutes for sign-in. Requests can also wake the host while it is stopping.
 

@@ -15,7 +15,8 @@ test('a missing voice credential stops confirmation before touching the player o
 
   await assert.rejects(host.start({}, {}), error => {
     assert.equal(error, missing);
-    const reply = watchErrorReply({ custom_id: 'watch:confirm:1' }, error.name);
+    assert.equal(error.streamStage, 'voice credential lookup');
+    const reply = watchErrorReply({ custom_id: 'watch:confirm:1' }, error);
     assert.match(reply.content, /streaming credential is missing/);
     return true;
   });
@@ -25,6 +26,21 @@ test('a missing voice credential stops confirmation before touching the player o
   assert.deepEqual(warn.mock.calls.map(call => call.arguments), [['Stream setup stopped at voice credential lookup.']]);
   assert.equal(bringToFront.mock.callCount(), 0);
   assert.equal(await host.isPlaying(), false);
+});
+
+test('host tags failures with the current setup step and keeps private details out of the reply', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const failure = new Error('https://private.example/123456789');
+  const host = createHost({}, () => { throw failure; }, {});
+  await assert.rejects(host.start({}, {}), error => {
+    assert.equal(error, failure);
+    assert.equal(error.streamStage, 'Discord sign-in');
+    const reply = watchErrorReply({ custom_id: 'watch:confirm:1' }, error);
+    assert.match(reply.content, /Discord desktop sign-in/);
+    assert.doesNotMatch(reply.content, /private|123456789/);
+    return true;
+  });
+  assert.deepEqual(warn.mock.calls[0].arguments, ['Stream setup stopped at Discord sign-in.']);
 });
 
 describe('Player window on the 1080p host', { skip: !process.env.CHROME_PATH }, () => {

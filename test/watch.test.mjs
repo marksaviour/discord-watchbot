@@ -25,7 +25,7 @@ function setup() {
     },
     async start(result, selection) {
       events.push({ result, selection });
-      return { width: 1920, height: 1080 };
+      return { width: 1920, height: 1080, setting: '720p/30 fps' };
     },
     async isPlaying() { return false; },
     async stop() { events.push('stop'); },
@@ -49,6 +49,51 @@ test('unrelated errors and search failures keep generic replies', () => {
   for (const { content } of [stream, search]) {
     assert.doesNotMatch(content, /credential|AccessDenied|ParameterNotFound|token|password|sign.in/i);
   }
+});
+
+test('confirmations identify the failed setup step without disclosing exception details', () => {
+  const data = click('confirm').data;
+  for (const [streamStage, expected] of [
+    ['Discord sign-in', /Discord desktop sign-in/],
+    ['voice credential lookup', /load the bot’s streaming credential/],
+    ['MovieBoxPro player preparation', /prepare the MovieBoxPro player/],
+    ['fullscreen setup', /fullscreen/],
+    ['voice connection', /voice connection/],
+    ['playback', /resume playback/],
+  ]) {
+    const error = { streamStage, name: 'TimeoutError', message: 'private URL 123456789' };
+    const { content } = watchErrorReply(data, error);
+    assert.match(content, expected);
+    assert.doesNotMatch(content, /private|123456789|TimeoutError/);
+  }
+});
+
+test('screen sharing details come only from known steps and distinguish verification', () => {
+  const data = click('confirm').data;
+  for (const [shareStage, expected] of [
+    ['picker', /screen sharing controls/],
+    ['window', /select the player window/],
+    ['quality', /stream quality/],
+    ['audio', /shared audio/],
+    ['go-live', /Go Live/],
+    ['verification', /verify the Discord stream/],
+    ['private URL 123456789', /Discord couldn’t share the player window/],
+    ['constructor', /Discord couldn’t share the player window/],
+  ]) {
+    const error = { streamStage: 'screen sharing', shareStage, name: 'TimeoutError' };
+    const { content } = watchErrorReply(data, error);
+    assert.match(content, /MovieBoxPro prepared the video/);
+    assert.match(content, expected);
+    assert.doesNotMatch(content, /private|123456789|TimeoutError|disconnected|no stream/i);
+  }
+});
+
+test('unknown stages and search errors stay generic even with sharing metadata', () => {
+  const error = { streamStage: 'private URL 123456789', shareStage: 'quality' };
+  assert.deepEqual(watchErrorReply(click('confirm').data, error),
+    watchErrorReply(click('confirm').data, 'Error'));
+  error.streamStage = 'screen sharing';
+  assert.deepEqual(watchErrorReply(watch.data, error), watchErrorReply(watch.data, 'Error'));
 });
 
 test('only a valid confirmation clears the buttons and delivers progress before playback', async () => {
@@ -90,6 +135,14 @@ test('a failed progress edit neither interrupts setup nor hides the final error'
   assert.equal(bot.active, false);
   assert.equal(warnings.length, 2);
   assert.doesNotMatch(warnings.join(' '), /private webhook URL/);
+});
+
+test('confirmation reports the selected Discord setting separately from the source', async () => {
+  const { bot } = setup();
+  await bot.handle(watch);
+  const result = await bot.handle(click('confirm'));
+  assert.match(result.content, /Source 1920×1080 · Discord setting 720p\/30 fps/);
+  assert.doesNotMatch(result.content, /1080p\/60/);
 });
 
 test('only the requester can confirm the displayed title and episode once', async () => {

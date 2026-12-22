@@ -55,8 +55,9 @@ async function processMessage(message) {
   } catch (error) {
     // Browser errors can include private session URLs. Keep them out of chat and logs.
     const activity = interaction.data.name === 'watch' ? 'title search' : 'stream setup';
-    console.warn(`Failed during ${activity} (${error.name}).`);
-    response = watchErrorReply(interaction.data, error.name);
+    const name = ['TimeoutError', 'ParameterNotFound'].includes(error?.name) ? error.name : 'Error';
+    console.warn(`Failed during ${activity} (${name}).`);
+    response = watchErrorReply(interaction.data, error);
   }
   await reply(interaction, response);
 }

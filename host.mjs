@@ -94,7 +94,7 @@ export function createHost(page, getDesktop, config) {
       await desktop.bringToFront();
       await call.join();
       stage = 'screen sharing';
-      await call.share(title);
+      const setting = await call.share(title);
       stage = 'playback';
       await page.bringToFront();
       const size = await player.evaluate(async video => {
@@ -106,10 +106,11 @@ export function createHost(page, getDesktop, config) {
       });
       position = 0;
       started = lastProgress = Date.now();
-      return size;
+      return { ...size, setting };
     } catch (error) {
       console.warn(`Stream setup stopped at ${stage}.`);
       await stop();
+      if (Object.isExtensible(error)) error.streamStage = stage;
       throw error;
     }
   }
