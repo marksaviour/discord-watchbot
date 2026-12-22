@@ -69,6 +69,50 @@ describe('Discord desktop controls', { skip: !process.env.CHROME_PATH }, () => {
     assert.equal(await controls.live(), false);
   });
 
+  test('waits for the share control to render after voice connects', async t => {
+    const { controls, page } = await fixture(t, `
+      <button id="delayedShare" hidden onclick="picker.showModal()">Share Your Screen</button>
+      <script>setTimeout(() => { delayedShare.hidden = false; }, 500)</script>`);
+    await controls.join();
+    await controls.share('Watchbot-test');
+    assert.equal(await controls.live(), true);
+    await controls.leave();
+  });
+
+  test('uses a named share control that appears after the initial wait', async t => {
+    const { controls } = await fixture(t, `
+      <button id="delayedShare" hidden onclick="picker.showModal()">Share Your Screen</button>
+      <script>setTimeout(() => { delayedShare.hidden = false; }, 3200)</script>`);
+    await controls.join();
+    await controls.share('Watchbot-test');
+    assert.equal(await controls.live(), true);
+    await controls.leave();
+  });
+
+  test('logs only fixed control state when the share button is missing', async t => {
+    const { controls, page } = await fixture(t, '');
+    await controls.join();
+    page.setDefaultTimeout(250);
+    const warnings = [];
+    t.mock.method(console, 'warn', message => warnings.push(message));
+    await assert.rejects(controls.share('Watchbot-test'), { shareStage: 'picker' });
+    assert.equal(warnings[0], 'Discord share controls wait=controls named=false panel=true unnamed=false ' +
+      'tooltip=false clicked=false dialog=false anyDialog=false.');
+    await controls.leave();
+  });
+
+  test('reports a clicked share button when Discord opens no picker', async t => {
+    const { controls, page } = await fixture(t, '<button>Share Your Screen</button>');
+    await controls.join();
+    page.setDefaultTimeout(250);
+    const warnings = [];
+    t.mock.method(console, 'warn', message => warnings.push(message));
+    await assert.rejects(controls.share('Watchbot-test'), { shareStage: 'picker' });
+    assert.equal(warnings[0], 'Discord share controls wait=dialog named=true panel=true unnamed=true ' +
+      'tooltip=false clicked=true dialog=false anyDialog=false.');
+    await controls.leave();
+  });
+
   test('only clicks an unlabeled share icon when its own tooltip identifies it', async t => {
     const { controls, page } = await fixture(t, iconControls);
     await controls.join();

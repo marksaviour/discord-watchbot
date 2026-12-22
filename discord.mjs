@@ -128,34 +128,75 @@ export function voiceControls(page, { guild, channel }, readState) {
 
   async function openPicker() {
     const shareLabel = /^(?:Share Your Screen|Screen Share|Share Screen)$/i;
-    const named = page.getByRole('button', { name: shareLabel }).first();
-    if (await named.isVisible()) {
-      await named.click();
-    } else {
-      // Some Discord builds give the icon a description only on hover. Bind
-      // the tooltip to its own button so a stale tooltip can't select a neighbor.
-      const panel = page.locator('section').filter({ has: disconnect }).last();
-      const icons = panel.locator('button:not([aria-label]):visible');
-      await icons.first().waitFor();
-      let found = false;
-      for (const icon of await icons.all()) {
-        await icon.hover();
-        const tooltip = page.getByRole('tooltip').filter({ hasText: shareLabel }).first();
-        if (!await tooltip.waitFor({ timeout: 750 }).then(() => true, () => false)) continue;
-        const id = await tooltip.getAttribute('id');
-        if (!id) continue;
-        const linked = icon.and(panel.locator(`button[aria-describedby=${JSON.stringify(id)}]`));
-        if (await linked.isVisible()) {
-          await linked.click();
-          found = true;
-          break;
-        }
+    const named = page.getByRole('button', { name: shareLabel }).filter({ visible: true }).first();
+    const panel = page.locator('section').filter({ has: disconnect }).last();
+    const icons = panel.locator('button:not([aria-label]):visible');
+    let clicked = false;
+    let tooltipMatched = false;
+    let wait = 'none';
+    try {
+      // Discord can confirm voice state before its call controls finish rendering.
+      if (!await named.isVisible()) {
+        wait = 'named';
+        await named.waitFor({ timeout: 3000 }).catch(error => {
+          if (error.name !== 'TimeoutError') throw error;
+        });
       }
-      if (!found) throw new Error('Discord screen sharing control unavailable.');
-    }
-    await dialog.waitFor();
-    if (await dialog.getByText(/^Screen Sharing Unavailable$/i).isVisible()) {
-      throw new Error('Discord desktop screen capture unavailable.');
+      wait = 'none';
+      if (!await named.isVisible()) {
+        // A named control may appear while the icon fallback is still loading.
+        wait = 'controls';
+        await named.or(icons.first()).first().waitFor();
+        wait = 'none';
+      }
+      if (await named.isVisible()) {
+        wait = 'named-click';
+        await named.click();
+        clicked = true;
+        wait = 'none';
+      } else {
+        // Some Discord builds give the icon a description only on hover. Bind
+        // the tooltip to its own button so a stale tooltip can't select a neighbor.
+        for (const icon of await icons.all()) {
+          wait = 'icon-hover';
+          await icon.hover();
+          wait = 'none';
+          const tooltip = page.getByRole('tooltip').filter({ hasText: shareLabel }).first();
+          if (!await tooltip.waitFor({ timeout: 750 }).then(() => true, () => false)) continue;
+          tooltipMatched = true;
+          const id = await tooltip.getAttribute('id');
+          if (!id) continue;
+          const linked = icon.and(panel.locator(`button[aria-describedby=${JSON.stringify(id)}]`));
+          if (await linked.isVisible()) {
+            wait = 'icon-click';
+            await linked.click();
+            clicked = true;
+            wait = 'none';
+            break;
+          }
+        }
+        if (!clicked) throw new Error('Discord screen sharing control unavailable.');
+      }
+      wait = 'dialog';
+      await dialog.waitFor();
+      wait = 'none';
+      if (await dialog.getByText(/^Screen Sharing Unavailable$/i).isVisible()) {
+        throw new Error('Discord desktop screen capture unavailable.');
+      }
+    } catch (error) {
+      // Browser exceptions can contain private session URLs. Log only fixed
+      // control-state booleans to distinguish a missing button from a picker.
+      const visible = locator => locator.isVisible().catch(() => false);
+      const hasAny = locator => locator.count().then(count => count > 0, () => false);
+      const [namedVisible, panelVisible, unnamedVisible, dialogVisible, anyDialogVisible] =
+        await Promise.all([
+          visible(named), visible(panel), hasAny(icons), visible(dialog),
+          hasAny(page.getByRole('dialog').filter({ visible: true })),
+        ]);
+      console.warn(`Discord share controls wait=${wait} named=${namedVisible} panel=${panelVisible} ` +
+        `unnamed=${unnamedVisible} tooltip=${tooltipMatched} clicked=${clicked} ` +
+        `dialog=${dialogVisible} anyDialog=${anyDialogVisible}.`);
+      throw error;
     }
   }
 
