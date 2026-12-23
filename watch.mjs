@@ -53,7 +53,7 @@ function panel(stream, voiceId, ended) {
       ['stop', 'Stop', 4],
     ],
   ];
-  const state = paused ? `Paused at ${timestamp(time)}` : 'Playing';
+  const state = `${paused ? 'Paused' : 'Playing'} at ${timestamp(time)}`;
   return {
     content: `${title}\n${state} in <#${voiceId}> · ${rate}× · ${stream.setting} · English captions ${captions ? 'on' : 'off'}`,
     components: rows.map(actions => ({
@@ -131,24 +131,21 @@ export function createWatch(host, voiceId, sendPanel) {
     }
     // The FIFO queue can redeliver a click if the acknowledgement failed.
     // Never seek twice for the same interaction.
-    if (stream.handled.has(interaction.id)) return { content: 'Already applied.' };
+    if (stream.handled.has(interaction.id)) return;
     if (action === 'stop') {
       await stop();
-      return { content: 'Stream stopped.' };
+      return;
     }
     const { paused, rate, time, captions = stream.captions } = await host.control(action);
     stream.handled.add(interaction.id);
     const changed = stream.paused !== paused || stream.rate !== rate || stream.captions !== captions ||
-      (paused && stream.time !== time);
+      stream.time !== time;
     Object.assign(stream, { paused, rate, time, captions });
     if (changed || stream.failures) await publish(stream);
     if (action === 'captions' && !captions) {
       return { content: 'English captions are unavailable for this title right now. You can try again.' };
     }
-    if (action === 'captions' || action === 'nocaptions') {
-      return { content: `English captions are ${captions ? 'on' : 'off'} for everyone.` };
-    }
-    return { content: `${paused ? 'Paused' : 'Playing'} at ${timestamp(time)} · ${rate}×.` };
+    // The shared panel is the only routine playback update.
   }
 
   async function handle(interaction, onPreparing) {

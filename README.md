@@ -16,7 +16,7 @@ Once playback starts, Watchbot posts the confirmed title and one shared control 
 
 Watchbot uses English subtitles or closed captions supplied by the player. If no English track loads, the person who clicked gets a private notice and can retry. The video keeps its current playback speed and pause state.
 
-Each click gets a private response. The separate `/stop` command remains available to the requester and administrators. A deliberate pause is exempt from the 90-second stall timeout. The six-hour session limit still applies.
+Button clicks update the same shared panel for the film, including the playback position after a seek. Only an unavailable caption track or failed control sends a private notice. The separate `/stop` command remains available to the requester and administrators. A deliberate pause is exempt from the 90-second stall timeout. The six-hour session limit still applies.
 
 **This is an experimental integration.** A Discord application handles slash commands. A separate, signed-in Nitro user runs the desktop client for screen sharing. Discord prohibits automating user accounts and can terminate that account, including in a private server. [Discord account automation policy](https://support.discord.com/hc/en-us/articles/115002192352-Automated-User-Accounts-Self-Bots)
 

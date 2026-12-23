@@ -114,12 +114,12 @@ test('only supported components defer an update to the existing prompt', async (
   }
 });
 
-test('shared playback controls queue each click and defer a private reply for the member', async () => {
+test('shared playback controls queue each click and defer an update to the shared panel', async () => {
   for (const action of ['pause', 'play', 'back', 'skip', 'double', 'normal', 'captions', 'nocaptions', 'stop']) {
     const { handle, calls } = fixture({ state: 'running' });
     const data = { component_type: 2, custom_id: `watch:${action}:${watch.id}` };
     const event = signed({ ...control, data });
-    assert.deepEqual(JSON.parse((await handle(event)).body), { type: 5, data: { flags: 64 } });
+    assert.deepEqual(JSON.parse((await handle(event)).body), { type: 6 });
     assert.deepEqual(calls.map(c => c.constructor.name), ['DescribeInstancesCommand', 'SendMessageCommand']);
     assert.deepEqual(calls[1].input, {
       QueueUrl: env.QUEUE_URL, MessageBody: event.body, MessageGroupId: 'watchbot',
@@ -132,7 +132,7 @@ test('a different member can use the same shared panel with a distinct interacti
   const { handle, calls } = fixture({ state: 'running' });
   const other = { ...control, id: '888888888888888888', member: { user: { id: '999999999999999999' } } };
   for (const click of [control, other]) {
-    assert.deepEqual(JSON.parse((await handle(signed(click))).body), { type: 5, data: { flags: 64 } });
+    assert.deepEqual(JSON.parse((await handle(signed(click))).body), { type: 6 });
     const queued = calls.at(-1).input;
     assert.equal(queued.MessageDeduplicationId, click.id);
     assert.deepEqual(JSON.parse(queued.MessageBody), click);

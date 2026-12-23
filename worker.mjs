@@ -5,6 +5,7 @@ import { DeleteMessageCommand, ReceiveMessageCommand, SQSClient } from '@aws-sdk
 import { createWatch, isPlaybackControl, watchErrorReply } from './watch.mjs';
 import { launchHost } from './host.mjs';
 import { createPanelSender } from './discord.mjs';
+import { createInteractionResponder } from './interaction-response.mjs';
 
 const {
   DISCORD_APPLICATION_ID: application, DISCORD_GUILD_ID: guild,
@@ -21,28 +22,7 @@ let deadline = Date.now() + (existsSync(setup) ? idle : 45 * minute);
 let quitting = false;
 let host;
 let watch;
-
-async function reply({ token }, response, signal) {
-  const url = `https://discord.com/api/v10/webhooks/${application}/${encodeURIComponent(token)}/messages/@original`;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const result = await fetch(url, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ components: [], ...response, allowed_mentions: { parse: [] } }),
-      signal: signal ?? AbortSignal.timeout(8000),
-    }).catch(() => null);
-    if (result?.ok) {
-      if (response.components?.length) console.log('Delivered a private title selection.');
-      else if (response.content?.startsWith('No matches on MovieBoxPro.')) console.log('Delivered an empty search result.');
-      return;
-    }
-    // The queue may deliver before Discord has processed the initial defer.
-    if (result && result.status < 500 && ![404, 429].includes(result.status)) break;
-    const retry = Number(result?.headers.get('retry-after'));
-    await sleep(retry ? Math.min(10_000, retry * 1000) : 350 * 2 ** attempt, undefined, { signal });
-  }
-  console.warn('Could not deliver the private Discord response.');
-}
+const reply = createInteractionResponder(application);
 
 async function processMessage(message) {
   const interaction = JSON.parse(message.Body);

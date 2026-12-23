@@ -116,8 +116,9 @@ function createHandler(env, sqs, ec2) {
         console.warn('EC2 wake-up deferred to the scheduled queue check.');
       }
     }
-    // Only the private selection prompt can be edited directly by the worker.
-    return respond(selection ? { type: 6 } : { type: 5, data: { flags: 64 } });
+    // Buttons acknowledge an update to their existing message. Playback controls
+    // are edited through the bot's shared panel; only errors get private followups.
+    return respond(selection || control ? { type: 6 } : { type: 5, data: { flags: 64 } });
   };
 }
 

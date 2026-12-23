@@ -69,7 +69,7 @@ function discordConfig(setupOnly) {
 
 function sourceArchive() {
   const files = ['Dockerfile', '.dockerignore', 'entrypoint.sh', 'package.json', 'package-lock.json',
-    'worker.mjs', 'watch.mjs', 'host.mjs', 'discord.mjs', 'moviebox.mjs'];
+    'worker.mjs', 'watch.mjs', 'host.mjs', 'discord.mjs', 'moviebox.mjs', 'interaction-response.mjs'];
   for (const file of files) {
     if (!lstatSync(file).isFile()) throw new Error(`Expected a regular file: ${file}`);
   }

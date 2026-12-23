@@ -133,7 +133,7 @@ test('a viewer can show and hide English captions for everyone without changing 
   assert.match(first.body.content, /English captions off/);
   for (const action of ['pause', 'double', 'skip']) await bot.handle(click(action));
   const show = click('captions');
-  assert.match((await bot.handle(show)).content, /English captions are on for everyone/);
+  assert.equal(await bot.handle(show), undefined);
   const enabled = panels.at(-1);
   assert.equal(enabled.messageId, first.id);
   assert.match(enabled.body.content, /Paused at 00:15 .*2×.*English captions on/);
@@ -142,7 +142,7 @@ test('a viewer can show and hide English captions for everyone without changing 
   assert.equal(panels.at(-1), enabled);
   await bot.handle(click('skip'));
   assert.match(panels.at(-1).body.content, /Paused at 00:30 .*English captions on/);
-  assert.match((await bot.handle(click('nocaptions'))).content, /English captions are off for everyone/);
+  assert.equal(await bot.handle(click('nocaptions')), undefined);
   assert.match(panels.at(-1).body.content, /Paused at 00:30 .*2×.*English captions off/);
   buttonId(panels.at(-1), 'captions');
   assert.deepEqual(actions, ['start', 'pause', 'double', 'skip', 'captions', 'skip', 'nocaptions']);
@@ -156,7 +156,9 @@ test('unavailable English captions leave the stream active and the panel ready f
   const reply = await bot.handle(click('captions'));
   assert.match(reply.content, /English captions are unavailable/);
   assert.equal(bot.active, true);
-  assert.equal(panels.at(-1), first);
+  assert.equal(panels.at(-1).messageId, first.id);
+  assert.match(panels.at(-1).body.content, /Playing at 00:12 .*English captions off/);
+  buttonId(panels.at(-1), 'captions');
   host.control = control;
   await bot.handle(click('captions'));
   assert.match(panels.at(-1).body.content, /English captions on/);
@@ -191,13 +193,26 @@ test('redelivery of a skip advances once while a new click advances again', asyn
   assert.deepEqual(actions, ['start', 'pause', 'skip', 'skip']);
 });
 
+test('two skips while playing edit one panel to the cumulative position', async () => {
+  const { bot, panels, actions, start, click } = fixture();
+  const first = await start();
+  assert.match(first.body.content, /Playing at 00:00/);
+  assert.equal(await bot.handle(click('skip')), undefined);
+  assert.equal(await bot.handle(click('skip')), undefined);
+  assert.equal(panels.length, 3);
+  assert.deepEqual(panels.slice(1).map(update => update.messageId), [first.id, first.id]);
+  assert.match(panels[1].body.content, /Playing at 00:15/);
+  assert.match(panels[2].body.content, /Playing at 00:30/);
+  assert.deepEqual(actions, ['start', 'skip', 'skip']);
+});
+
 test('another member can rewind a paused stream once per click at double speed', async () => {
   const { bot, actions, panels, start, click } = fixture();
   const first = await start();
   for (const action of ['pause', 'double', 'skip', 'skip']) await bot.handle(click(action));
   const back = click('back');
   const reply = await bot.handle(back);
-  assert.match(reply.content, /Paused at 00:15 · 2×/);
+  assert.equal(reply, undefined);
   await bot.handle(structuredClone(back));
   assert.equal(panels.at(-1).messageId, first.id);
   assert.match(panels.at(-1).body.content, /Paused at 00:15/);
