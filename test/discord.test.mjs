@@ -131,6 +131,46 @@ describe('Discord desktop controls', { skip: !process.env.CHROME_PATH }, () => {
     await controls.leave();
   });
 
+  test('dismisses the required Push to Talk prompt after joining without changing input mode', async t => {
+    const { controls, page } = await fixture(t, iconControls);
+    await page.evaluate(() => {
+      const prompt = document.createElement('dialog');
+      prompt.id = 'pushToTalk';
+      prompt.innerHTML = `<h2>Push to Talk Required</h2>
+        <button onclick="window.pttChoice='dont'; pushToTalk.close()">Don't switch</button>
+        <button onclick="window.pttChoice='switch'; window.unsafe=true">Switch to Push to Talk</button>`;
+      document.body.append(prompt);
+      document.querySelector('[data-list-item-id="channels___42"]')
+        .addEventListener('click', () => prompt.showModal());
+    });
+    await controls.join();
+    assert.equal(await page.locator('#pushToTalk').evaluate(el => el.open), false);
+    assert.equal(await page.evaluate(() => window.pttChoice), 'dont');
+    await controls.share('Watchbot-test');
+    assert.equal(await page.evaluate(() => window.unsafe), undefined);
+    assert.equal(await controls.live(), true);
+    await controls.leave();
+  });
+
+  test('dismisses a Push to Talk prompt that appears during share-icon hover', async t => {
+    const { controls, page } = await fixture(t, iconControls);
+    await controls.join();
+    await page.evaluate(() => {
+      const prompt = document.createElement('dialog');
+      prompt.id = 'pushToTalk';
+      prompt.innerHTML = `<h2>Push to Talk Required</h2>
+        <button onclick="window.pttChoice='dont'; pushToTalk.close()">Don’t switch</button>
+        <button onclick="window.pttChoice='switch'; window.unsafe=true">Switch to Push to Talk</button>`;
+      document.body.append(prompt);
+      camera.addEventListener('mouseenter', () => prompt.showModal(), { once: true });
+    });
+    await controls.share('Watchbot-test');
+    assert.equal(await page.evaluate(() => window.pttChoice), 'dont');
+    assert.equal(await page.evaluate(() => window.unsafe), undefined);
+    assert.equal(await controls.live(), true);
+    await controls.leave();
+  });
+
   test('uses an already-open Applications picker without touching the call controls', async t => {
     const { controls, page } = await fixture(t, iconControls);
     await controls.join();

@@ -91,6 +91,11 @@ export function voiceControls(page, { guild, channel }, readState) {
   const survey = page.getByRole('dialog').filter({
     hasText: /\bcall\b/i, has: page.locator('[class*="emojiContainer"]'),
   });
+  const pushToTalk = page.getByRole('dialog').filter({
+    has: page.getByText(/^Push to Talk Required$/i),
+  }).filter({
+    has: page.getByRole('button', { name: /^Don['’]t switch$/i }),
+  });
   const tab = dialog.getByRole('tab', { name: /^Applications$/i });
   const openPickerTab = visibleDialog.getByRole('tab', { name: /^Applications$/i });
   const menu = page.getByRole('menu').first();
@@ -117,11 +122,31 @@ export function voiceControls(page, { guild, channel }, readState) {
     return true;
   }
 
-  async function retryAfterSurvey(action) {
+  async function dismissPushToTalkPrompt() {
+    // Blackberry requires Push to Talk for microphone speech. The streaming
+    // account is muted; keep its input mode unchanged and close only this
+    // exact prompt so the screen-share controls become reachable.
+    const top = visibleDialog.and(pushToTalk);
+    if (!await top.isVisible()) return false;
+    await top.getByRole('button', { name: /^Don['’]t switch$/i }).click();
+    await pushToTalk.waitFor({ state: 'hidden' });
+    return true;
+  }
+
+  async function dismissKnownPrompts() {
+    let dismissed = false;
+    for (let i = 0; i < 2; i++) {
+      if (await dismissCallSurvey() || await dismissPushToTalkPrompt()) dismissed = true;
+      else break;
+    }
+    return dismissed;
+  }
+
+  async function retryAfterKnownPrompt(action) {
     try {
       return await action();
     } catch (error) {
-      if (error?.name !== 'TimeoutError' || !await dismissCallSurvey()) throw error;
+      if (error?.name !== 'TimeoutError' || !await dismissKnownPrompts()) throw error;
       return action();
     }
   }
@@ -130,7 +155,7 @@ export function voiceControls(page, { guild, channel }, readState) {
     if (await disconnect.isVisible()) throw new Error('The streamer is already in a call.');
     // Discord sometimes asks for feedback after a previous call. Leave the
     // rating and "don't show again" preference untouched.
-    await dismissCallSurvey();
+    await dismissKnownPrompts();
     if (!(await voice.isVisible())) await server.click();
     await voice.waitFor();
     // The configured channel ID must be visible in this server.
@@ -141,6 +166,7 @@ export function voiceControls(page, { guild, channel }, readState) {
     if (await joinButton.isVisible()) await joinButton.click();
     await disconnect.waitFor();
     await waitForState(state => state?.channel_id === channel && !state.self_stream);
+    await dismissKnownPrompts();
   }
 
   async function openPicker() {
@@ -153,7 +179,7 @@ export function voiceControls(page, { guild, channel }, readState) {
     let wait = 'none';
     let attemptedIcon;
     try {
-      await dismissCallSurvey();
+      await dismissKnownPrompts();
       // An earlier attempt may have left Discord's application picker open.
       // Only resume when the visible dialog identifies itself as that picker.
       if (await openPickerTab.isVisible()) return;
@@ -165,7 +191,7 @@ export function voiceControls(page, { guild, channel }, readState) {
         });
       }
       wait = 'none';
-      await dismissCallSurvey();
+      await dismissKnownPrompts();
       if (await openPickerTab.isVisible()) return;
       if (!await named.isVisible()) {
         // A named control may appear while the icon fallback is still loading.
@@ -175,7 +201,7 @@ export function voiceControls(page, { guild, channel }, readState) {
       }
       if (await named.isVisible()) {
         wait = 'named-click';
-        await retryAfterSurvey(() => named.click());
+        await retryAfterKnownPrompt(() => named.click());
         clicked = true;
         wait = 'none';
       } else {
@@ -192,7 +218,7 @@ export function voiceControls(page, { guild, channel }, readState) {
             if (await openPickerTab.isVisible()) return;
             wait = 'icon-hover';
             try {
-              await retryAfterSurvey(() => icon.hover({ timeout: 1500 }));
+              await retryAfterKnownPrompt(() => icon.hover({ timeout: 1500 }));
             } catch (error) {
               if (error?.name === 'TimeoutError' && await openPickerTab.isVisible()) return;
               if (/not attached|detached/i.test(String(error?.message))) {
@@ -218,7 +244,7 @@ export function voiceControls(page, { guild, channel }, readState) {
             if (linked) {
               wait = 'icon-click';
               try {
-                await retryAfterSurvey(() => icon.click());
+                await retryAfterKnownPrompt(() => icon.click());
               } catch (error) {
                 if (/not attached|detached/i.test(String(error?.message))) {
                   detached = true;
@@ -273,6 +299,7 @@ export function voiceControls(page, { guild, channel }, readState) {
       let dialogKind = 'none';
       if (await visibleDialog.isVisible()) {
         if (await visibleDialog.and(survey).isVisible()) dialogKind = 'survey';
+        else if (await visibleDialog.and(pushToTalk).isVisible()) dialogKind = 'push-to-talk';
         else if (await openPickerTab.isVisible() ||
                  await visibleDialog.getByText(/^Applications$/i).isVisible() ||
                  await visibleDialog.getByRole('button', { name: /^Go Live$/i }).isVisible()) {
