@@ -164,6 +164,9 @@ async function deploy(template, setupOnly) {
     else {
       config.QUEUE_URL = QueueUrl;
       if (process.env.WATCHBOT_CHECK_SEARCH === '1') config.WATCHBOT_CHECK_SEARCH = '1';
+      if (process.env.WATCHBOT_CAPTURE_DISCORD_FAILURE === '1') {
+        config.WATCHBOT_CAPTURE_DISCORD_FAILURE = '1';
+      }
     }
     await startHost(InstanceId);
     await install(InstanceId, archive, config);

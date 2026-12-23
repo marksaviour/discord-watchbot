@@ -97,7 +97,7 @@ describe('Discord desktop controls', { skip: !process.env.CHROME_PATH }, () => {
     t.mock.method(console, 'warn', message => warnings.push(message));
     await assert.rejects(controls.share('Watchbot-test'), { shareStage: 'picker' });
     assert.equal(warnings[0], 'Discord share controls wait=controls named=false panel=true unnamed=false ' +
-      'tooltip=false clicked=false dialog=false anyDialog=false dialogKind=none.');
+      'tooltip=false clicked=false dialog=false anyDialog=false dialogKind=none capture=skipped.');
     await controls.leave();
   });
 
@@ -109,7 +109,7 @@ describe('Discord desktop controls', { skip: !process.env.CHROME_PATH }, () => {
     t.mock.method(console, 'warn', message => warnings.push(message));
     await assert.rejects(controls.share('Watchbot-test'), { shareStage: 'picker' });
     assert.equal(warnings[0], 'Discord share controls wait=dialog named=true panel=true unnamed=true ' +
-      'tooltip=false clicked=true dialog=false anyDialog=false dialogKind=none.');
+      'tooltip=false clicked=true dialog=false anyDialog=false dialogKind=none capture=skipped.');
     await controls.leave();
   });
 
@@ -161,7 +161,8 @@ describe('Discord desktop controls', { skip: !process.env.CHROME_PATH }, () => {
     t.mock.method(console, 'warn', message => warnings.push(message));
     await assert.rejects(controls.share('Watchbot-test'), { shareStage: 'picker' });
     assert.equal(await page.locator('#otherPrompt').evaluate(el => el.open), true);
-    assert.match(warnings[0], /dialogKind=other\.$/);
+    assert.match(warnings[0], /dialogKind=other capture=skipped modal=true iconAttached=true iconVisible=true /);
+    assert.match(warnings[0], /hitIcon=false hitDialog=true hoverCause=interception\.$/);
     await controls.leave();
   });
 
@@ -170,6 +171,69 @@ describe('Discord desktop controls', { skip: !process.env.CHROME_PATH }, () => {
     await controls.join();
     await controls.share('Watchbot-test');
     assert.deepEqual(await page.evaluate(() => window.hovered.slice(0, 2)), ['camera', 'share']);
+    assert.equal(await page.evaluate(() => window.unsafe), undefined);
+    assert.equal(await controls.live(), true);
+    await controls.leave();
+  });
+
+  test('keeps the share icon bound when call controls reorder on hover', async t => {
+    const { controls, page } = await fixture(t, `
+      <button id="camera" onclick="window.unsafe=true"></button>
+      <button id="share" onclick="picker.showModal()"></button>
+      <div role="tooltip" id="tip" hidden></div>
+      <script>
+        window.hovered = [];
+        camera.onmouseenter = () => {
+          window.hovered.push('camera');
+          camera.before(share);
+          tip.textContent = 'Turn On Camera';
+          tip.hidden = false;
+          camera.setAttribute('aria-describedby', tip.id);
+        };
+        camera.onmouseleave = () => {
+          tip.hidden = true;
+          camera.removeAttribute('aria-describedby');
+        };
+        share.onmouseenter = () => {
+          window.hovered.push('share');
+          tip.textContent = 'Share Your Screen';
+          tip.hidden = false;
+          share.setAttribute('aria-describedby', tip.id);
+        };
+        share.onmouseleave = () => {
+          tip.hidden = true;
+          share.removeAttribute('aria-describedby');
+        };
+      </script>`);
+    await controls.join();
+    await controls.share('Watchbot-test');
+    assert.deepEqual(await page.evaluate(() => window.hovered.slice(0, 2)), ['camera', 'share']);
+    assert.equal(await page.evaluate(() => window.unsafe), undefined);
+    assert.equal(await controls.live(), true);
+    await controls.leave();
+  });
+
+  test('skips an obstructed unrelated icon and shares through the reachable icon', async t => {
+    const { controls, page } = await fixture(t, `
+      <div style="position:relative;display:inline-block">
+        <button id="camera" style="width:24px;height:24px" onclick="window.unsafe=true"></button>
+        <button id="share" style="width:24px;height:24px" onclick="picker.showModal()"></button>
+        <div style="position:absolute;left:0;top:0;width:24px;height:24px;z-index:2"></div>
+        <div role="tooltip" id="tip" hidden></div>
+      </div>
+      <script>
+        share.onmouseenter = () => {
+          tip.textContent = 'Share Your Screen';
+          tip.hidden = false;
+          share.setAttribute('aria-describedby', tip.id);
+        };
+        share.onmouseleave = () => {
+          tip.hidden = true;
+          share.removeAttribute('aria-describedby');
+        };
+      </script>`);
+    await controls.join();
+    await controls.share('Watchbot-test');
     assert.equal(await page.evaluate(() => window.unsafe), undefined);
     assert.equal(await controls.live(), true);
     await controls.leave();

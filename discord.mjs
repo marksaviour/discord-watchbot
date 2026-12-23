@@ -1,5 +1,6 @@
 import { chromium } from 'playwright-core';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { existsSync } from 'node:fs';
 import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 
 async function botToken(application) {
@@ -150,6 +151,7 @@ export function voiceControls(page, { guild, channel }, readState) {
     let clicked = false;
     let tooltipMatched = false;
     let wait = 'none';
+    let attemptedIcon;
     try {
       await dismissCallSurvey();
       // An earlier attempt may have left Discord's application picker open.
@@ -179,31 +181,66 @@ export function voiceControls(page, { guild, channel }, readState) {
       } else {
         // Some Discord builds give the icon a description only on hover. Bind
         // the tooltip to its own button so a stale tooltip can't select a neighbor.
-        for (const icon of await icons.all()) {
-          if (await openPickerTab.isVisible()) return;
-          wait = 'icon-hover';
-          try {
-            await retryAfterSurvey(() => icon.hover());
-          } catch (error) {
-            if (error?.name === 'TimeoutError' && await openPickerTab.isVisible()) return;
-            throw error;
-          }
-          wait = 'none';
-          const tooltip = page.getByRole('tooltip').filter({ hasText: shareLabel }).first();
-          if (!await tooltip.waitFor({ timeout: 750 }).then(() => true, () => false)) continue;
-          tooltipMatched = true;
-          const id = await tooltip.getAttribute('id');
-          if (!id) continue;
-          const linked = icon.and(panel.locator(`button[aria-describedby=${JSON.stringify(id)}]`));
-          if (await linked.isVisible()) {
-            wait = 'icon-click';
-            await retryAfterSurvey(() => linked.click());
-            clicked = true;
+        // Keep each candidate bound to one DOM node. nth() locators can switch
+        // to a different button if Discord reorders its call controls on hover.
+        let lastHoverError;
+        let blockedIcon;
+        for (let scan = 0; scan < 2 && !clicked; scan++) {
+          let detached = false;
+          for (const icon of await icons.elementHandles()) {
+            attemptedIcon = icon;
+            if (await openPickerTab.isVisible()) return;
+            wait = 'icon-hover';
+            try {
+              await retryAfterSurvey(() => icon.hover({ timeout: 1500 }));
+            } catch (error) {
+              if (error?.name === 'TimeoutError' && await openPickerTab.isVisible()) return;
+              if (/not attached|detached/i.test(String(error?.message))) {
+                detached = true;
+                break;
+              }
+              if (error?.name === 'TimeoutError') {
+                lastHoverError = error;
+                blockedIcon = icon;
+                continue;
+              }
+              throw error;
+            }
             wait = 'none';
-            break;
+            const tooltip = page.getByRole('tooltip').filter({ hasText: shareLabel }).first();
+            if (!await tooltip.waitFor({ timeout: 750 }).then(() => true, () => false)) continue;
+            tooltipMatched = true;
+            const id = await tooltip.getAttribute('id');
+            if (!id) continue;
+            const linked = await icon.evaluate((el, tooltipId) => el.isConnected &&
+              (el.getAttribute('aria-describedby') ?? '').split(/\s+/).includes(tooltipId), id)
+              .catch(() => false);
+            if (linked) {
+              wait = 'icon-click';
+              try {
+                await retryAfterSurvey(() => icon.click());
+              } catch (error) {
+                if (/not attached|detached/i.test(String(error?.message))) {
+                  detached = true;
+                  break;
+                }
+                throw error;
+              }
+              clicked = true;
+              wait = 'none';
+              break;
+            }
           }
+          if (!detached) break;
         }
-        if (!clicked) throw new Error('Discord screen sharing control unavailable.');
+        if (!clicked) {
+          if (lastHoverError) {
+            attemptedIcon = blockedIcon;
+            wait = 'icon-hover';
+            throw lastHoverError;
+          }
+          throw new Error('Discord screen sharing control unavailable.');
+        }
       }
       wait = 'dialog';
       await dialog.waitFor();
@@ -212,6 +249,18 @@ export function voiceControls(page, { guild, channel }, readState) {
         throw new Error('Discord desktop screen capture unavailable.');
       }
     } catch (error) {
+      // An operator may opt in for one private screenshot to identify a new
+      // Discord dialog. Do this before the caller disconnects and cleans up.
+      let capture = 'skipped';
+      const capturePath = '/tmp/watchbot-discord-failure.png';
+      if (process.env.WATCHBOT_CAPTURE_DISCORD_FAILURE === '1' && !existsSync(capturePath)) {
+        try {
+          await page.screenshot({ path: capturePath, timeout: 2000 });
+          capture = 'ok';
+        } catch {
+          capture = 'failed';
+        }
+      }
       // Browser exceptions can contain private session URLs. Log only fixed
       // control-state booleans to distinguish a missing button from a picker.
       const visible = locator => locator.isVisible().catch(() => false);
@@ -230,9 +279,45 @@ export function voiceControls(page, { guild, channel }, readState) {
           dialogKind = 'picker';
         } else dialogKind = 'other';
       }
+      let hoverDetail = '';
+      if (error?.name === 'TimeoutError' && wait === 'icon-hover') {
+        // Inspect only geometry and fixed states. Playwright's error may
+        // include private page text or URLs, so never print it verbatim.
+        const modal = await visibleDialog.evaluate(el => {
+          if (el.getAttribute('aria-modal') === 'true') return true;
+          try { return el.matches(':modal'); } catch { return false; }
+        }, undefined, { timeout: 750 }).catch(() => false);
+        const iconAttached = attemptedIcon
+          ? await attemptedIcon.evaluate(el => el.isConnected).catch(() => false) : false;
+        const iconVisible = attemptedIcon
+          ? await attemptedIcon.isVisible().catch(() => false) : false;
+        const hit = attemptedIcon ? await attemptedIcon.evaluate(el => {
+          const bounds = el.getBoundingClientRect();
+          const target = document.elementFromPoint(bounds.left + bounds.width / 2,
+            bounds.top + bounds.height / 2);
+          const dialogs = [...document.querySelectorAll('[role="dialog"], dialog')]
+            .filter(candidate => candidate.getClientRects().length > 0 &&
+              getComputedStyle(candidate).visibility !== 'hidden');
+          const top = dialogs.at(-1);
+          return {
+            icon: !!target && (target === el || el.contains(target)),
+            dialog: !!target && !!top && (target === top || top.contains(target)),
+          };
+        }, undefined, { timeout: 750 }).catch(() => null) : null;
+        const causes = [...String(error.message).matchAll(
+          /intercepts pointer events|does not receive pointer events|(?:not attached|detached)|(?:not stable|unstable)|(?:element is not visible|element is hidden)/gi)];
+        const lastCause = causes.at(-1)?.[0] ?? '';
+        const hoverCause = /pointer events/i.test(lastCause) ? 'interception'
+          : /attached|detached/i.test(lastCause) ? 'detached'
+            : /stable/i.test(lastCause) ? 'not-stable'
+              : /visible|hidden/i.test(lastCause) ? 'not-visible' : 'other';
+        hoverDetail = ` modal=${modal} iconAttached=${iconAttached} iconVisible=${iconVisible} ` +
+          `hitIcon=${hit?.icon ?? false} hitDialog=${hit?.dialog ?? false} hoverCause=${hoverCause}`;
+      }
       console.warn(`Discord share controls wait=${wait} named=${namedVisible} panel=${panelVisible} ` +
         `unnamed=${unnamedVisible} tooltip=${tooltipMatched} clicked=${clicked} ` +
-        `dialog=${dialogVisible} anyDialog=${anyDialogVisible} dialogKind=${dialogKind}.`);
+        `dialog=${dialogVisible} anyDialog=${anyDialogVisible} dialogKind=${dialogKind} ` +
+        `capture=${capture}${hoverDetail}.`);
       throw error;
     }
   }
