@@ -12,6 +12,7 @@ export function preview({ app, guild, text, voice }) {
     async search(query) {
       return samples.filter(item => item.title.toLowerCase().includes(query.toLowerCase()));
     },
+    async lookup() { return null; },
     async start() { return {}; },
     async stop() {},
   }, voice);
@@ -31,6 +32,8 @@ export function preview({ app, guild, text, voice }) {
       if (watch.active) {
         await watch.stop();
         reply.content = 'Confirmation received. No stream was started.';
+      } else if (data.name === 'watch' && data.options?.some(option => option.name === 'link')) {
+        reply.content = 'Link lookup requires the live bot. Try Arrival or The Wire from the sample catalog.';
       } else if (data.name === 'watch' && !result.components) {
         reply.content = 'Try Arrival or The Wire from the sample catalog.';
       } else {

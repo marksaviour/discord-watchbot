@@ -23,7 +23,8 @@ function fixture(t) {
     { name: 'other', type: 1 },
     { name: 'stop', type: 1, options: [] },
     { name: 'watch', type: 1, options: [
-      { type: 3, name: 'title', required: true, min_length: 1, max_length: 120 },
+      { type: 3, name: 'title', min_length: 1, max_length: 120 },
+      { type: 3, name: 'link', min_length: 1, max_length: 1000 },
       { type: 4, name: 'season', required: false, min_value: 1, max_value: 9999 },
       { type: 4, name: 'episode', min_value: 1, max_value: 9999 },
     ] },
@@ -110,11 +111,15 @@ test('check detects a missing slash command or changed option definitions', asyn
   const { commands, run } = fixture(t);
   const options = commands[2].options;
   const title = options[0];
-  for (const change of [{ type: 4 }, { name: 'film' }, { required: false }, { max_length: 10 }]) {
+  for (const change of [{ type: 4 }, { name: 'film' }, { required: true }, { max_length: 10 }]) {
     options[0] = { ...title, ...change };
     await assert.rejects(run('--check'), /outdated \/watch/);
   }
   options[0] = title;
+  const link = options[1];
+  options[1] = { ...link, max_length: 120 };
+  await assert.rejects(run('--check'), /outdated \/watch/);
+  options[1] = link;
   commands.splice(1, 1);
   await assert.rejects(run('--check'), /outdated \/stop/);
 });

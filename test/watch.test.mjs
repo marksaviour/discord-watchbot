@@ -33,6 +33,61 @@ function setup() {
   return { bot: createWatch(host, 'voice'), events, host };
 }
 
+test('a MovieBoxPro link resolves one film and waits for title confirmation', async () => {
+  const { bot, host, events } = setup();
+  const url = 'https://www.movieboxpro.app/movie/11';
+  const result = { ...film, url };
+  host.lookup = async value => {
+    events.push({ lookup: value });
+    return result;
+  };
+  const command = { ...watch, data: { name: 'watch', options: [
+    { name: 'link', value: `  ${url}  ` },
+  ] } };
+  const confirmation = await bot.handle(command);
+  assert.match(confirmation.content, /Arrival.*2016.*Film/);
+  assert.deepEqual(events, [{ lookup: url }]);
+  assert.ok(confirmation.components[0].components.some(button => button.label === 'Confirm'));
+  assert.ok(!confirmation.components[0].components.some(button => button.label === 'Next match'));
+  assert.match((await bot.handle(click('confirm'))).content, /Streaming.*Arrival/);
+  assert.deepEqual(events[1], { result, selection: { season: 1, episode: 1 } });
+});
+
+test('series links use linked episode unless slash options override it', async () => {
+  const url = 'https://www.movieboxpro.app/tvshow/22?season=2&episode=3';
+  for (const [options, expected] of [
+    [[], { season: 2, episode: 3 }],
+    [[{ name: 'season', value: 4 }, { name: 'episode', value: 5 }], { season: 4, episode: 5 }],
+  ]) {
+    const { bot, host, events } = setup();
+    const result = { ...series, url: 'https://www.movieboxpro.app/tvshow/22', season: 2, episode: 3 };
+    host.lookup = async () => result;
+    const command = { ...watch, data: { name: 'watch', options: [
+      { name: 'link', value: url }, ...options,
+    ] } };
+    assert.match((await bot.handle(command)).content, new RegExp(`The Wire.*S${expected.season} E${expected.episode}`));
+    await bot.handle(click('confirm'));
+    assert.deepEqual(events, [{ result, selection: expected }]);
+  }
+});
+
+test('link input rejects missing, conflicting and invalid values before confirmation', async () => {
+  const { bot, host, events } = setup();
+  host.lookup = async value => {
+    events.push({ lookup: value });
+    return null;
+  };
+  const command = options => ({ ...watch, data: { name: 'watch', options } });
+  assert.match((await bot.handle(command([]))).content, /name or MovieBoxPro link/);
+  assert.match((await bot.handle(command([
+    { name: 'title', value: 'Arrival' }, { name: 'link', value: 'https://example.test/secret' },
+  ]))).content, /either a title or a MovieBoxPro link/);
+  const invalid = await bot.handle(command([{ name: 'link', value: 'https://example.test/secret' }]));
+  assert.match(invalid.content, /valid MovieBoxPro film or series page link/);
+  assert.doesNotMatch(invalid.content, /example|secret/);
+  assert.deepEqual(events, [{ lookup: 'https://example.test/secret' }]);
+});
+
 test('a missing streaming credential on confirmation directs the user to a server administrator', () => {
   const data = click('confirm', '123456789012345678').data;
   const { content } = watchErrorReply(data, 'ParameterNotFound');
@@ -49,6 +104,15 @@ test('unrelated errors and search failures keep generic replies', () => {
   for (const { content } of [stream, search]) {
     assert.doesNotMatch(content, /credential|AccessDenied|ParameterNotFound|token|password|sign.in/i);
   }
+});
+
+test('link lookup failures use a fixed reply without exposing the URL', () => {
+  const data = { name: 'watch', options: [
+    { name: 'link', value: 'https://www.movieboxpro.app/movie/11?private=secret' },
+  ] };
+  const { content } = watchErrorReply(data, new Error('Failed to load private URL secret'));
+  assert.equal(content, 'Could not read that MovieBoxPro link. Check the playback browser sign-in and try again.');
+  assert.doesNotMatch(content, /private|secret|movie\/11/i);
 });
 
 test('confirmations identify the failed setup step without disclosing exception details', () => {

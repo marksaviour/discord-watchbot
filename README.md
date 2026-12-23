@@ -1,6 +1,6 @@
 # Discord Watchbot
 
-Use `/watch title:Arrival` or `/watch title:The Wire season:2 episode:3` in the configured text channel. The bot sends a private title confirmation. Choose **Next match**, **Cancel** or **Confirm**. The selection expires in five minutes. Series default to season 1, episode 1.
+Use `/watch title:Arrival`, `/watch title:The Wire season:2 episode:3`, or `/watch link:<MovieBoxPro film or series URL>` in the configured text channel. Supply either a title or a link. The bot sends a private title confirmation. Choose **Next match**, **Cancel** or **Confirm**. The selection expires in five minutes. Series default to season 1, episode 1; a series link can set the season and episode, and explicit slash options take precedence.
 
 Once playback starts, Watchbot posts the confirmed title and one shared control panel in that text channel. Anyone who can use the buttons there can change playback for everyone, even if they haven't joined voice. Running `/watch` during playback links back to the panel.
 

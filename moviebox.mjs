@@ -35,6 +35,34 @@ async function open(page, url) {
   if (!response?.ok()) throw new Error('MovieBoxPro could not load the page.');
 }
 
+export async function lookup(page, href) {
+  if (typeof href !== 'string') return null;
+  const supplied = URL.parse(href.trim());
+  const link = titleLink(href.trim());
+  if (!supplied || !link) return null;
+
+  const selection = {};
+  if (link.kind === 'series') {
+    for (const name of ['season', 'episode']) {
+      const values = supplied.searchParams.getAll(name);
+      if (values.length > 1 || (values.length && !/^[1-9]\d{0,3}$/.test(values[0]))) return null;
+      if (values.length) selection[name] = Number(values[0]);
+    }
+  }
+
+  // Never send a pasted query string, fragment, or URL credentials to the browser.
+  const url = new URL(link.url);
+  await open(page, url);
+  const heading = page.locator('.movie_title:visible').first();
+  const found = await heading.waitFor({ state: 'visible', timeout: 10_000 })
+    .then(() => true, () => false);
+  await checkPage(page, url);
+  if (!found) throw new Error('MovieBoxPro did not show the title.');
+  const title = (await heading.textContent().catch(() => '') ?? '').replace(/\s+/g, ' ').trim();
+  if (!title) throw new Error('MovieBoxPro did not show the title.');
+  return { ...link, title, ...selection };
+}
+
 export async function search(page, query) {
   const url = new URL('/index/search', origin);
   url.searchParams.set('word', query.trim());

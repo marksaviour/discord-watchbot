@@ -100,6 +100,9 @@ export function watchErrorReply(data, error) {
     const content = setupFailures.get(error?.streamStage);
     if (content) return { content };
   }
+  if (data.name === 'watch' && data.options?.some(option => option.name === 'link')) {
+    return { content: 'Could not read that MovieBoxPro link. Check the playback browser sign-in and try again.' };
+  }
   const activity = data.name === 'watch' ? 'title search' : 'stream setup';
   return { content: `Could not complete ${activity}. Please try again or ask a server administrator for help.` };
 }
@@ -169,12 +172,18 @@ export function createWatch(host, voiceId, sendPanel) {
 
     if (data.name === 'watch') {
       const options = Object.fromEntries((data.options ?? []).map(o => [o.name, o.value]));
-      const title = options.title?.trim();
-      if (!title) return { content: 'Enter a film or series name.' };
-      const results = await host.search(title);
+      const title = typeof options.title === 'string' ? options.title.trim() : '';
+      const link = typeof options.link === 'string' ? options.link.trim() : '';
+      if (!title && !link) return { content: 'Enter a film or series name or MovieBoxPro link.' };
+      if (title && link) return { content: 'Use either a title or a MovieBoxPro link.' };
+      const linked = link ? await host.lookup(link) : null;
+      if (link && !linked) return { content: 'Use a valid MovieBoxPro film or series page link.' };
+      const results = link ? [linked] : await host.search(title);
       if (!results.length) return { content: 'No matches on MovieBoxPro. Try a different title.' };
       const request = {
-        id, results, index: 0, season: options.season ?? 1, episode: options.episode ?? 1,
+        id, results, index: 0,
+        season: options.season ?? linked?.season ?? 1,
+        episode: options.episode ?? linked?.episode ?? 1,
         expires: Date.now() + promptLifetime, previousIds: new Set(),
       };
       pending.set(user, request);

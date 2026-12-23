@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, afterEach, before, beforeEach, describe, test } from 'node:test';
 import { chromium } from 'playwright-core';
-import { beginPlayback, controlPlayback, playbackStatus, prepare, recoverPlayback, search } from '../moviebox.mjs';
+import { beginPlayback, controlPlayback, lookup, playbackStatus, prepare, recoverPlayback, search } from '../moviebox.mjs';
 
 const origin = 'https://www.movieboxpro.app';
 const movie = { title: 'Arrival', kind: 'movie', url: origin + '/movie/11' };
@@ -65,6 +65,42 @@ describe('MovieBoxPro browser UI', { skip: !process.env.CHROME_PATH }, () => {
     assert.equal(results.length, 5);
     assert.deepEqual(results[0], { ...movie, year: '2016' });
     assert.deepEqual(results[1], series);
+  });
+
+  test('looks up a pasted film link by canonical URL and visible title', async () => {
+    await mock('/movie/470', '<h1 class="movie_title">  Sample   Film \n Name  </h1>');
+    const result = await lookup(page, origin + '/movie/470?from=home');
+    assert.deepEqual(result, { kind: 'movie', url: origin + '/movie/470', title: 'Sample Film Name' });
+    assert.equal(page.url(), origin + '/movie/470');
+  });
+
+  test('looks up a series link with a selected season and episode', async () => {
+    await mock('/tvshow/22', '<h1 class="movie_title">The Wire</h1>');
+    const result = await lookup(page, origin + '/tvshow/22?season=2&episode=3');
+    assert.deepEqual(result, { ...series, season: 2, episode: 3 });
+    assert.equal(page.url(), series.url);
+  });
+
+  test('rejects invalid direct links before navigating', async () => {
+    for (const href of [
+      'https://other.test/movie/470',
+      'https://www.movieboxpro.app.other.test/movie/470',
+      'https://user:pass@www.movieboxpro.app/movie/470',
+      'http://www.movieboxpro.app/movie/470',
+      origin + '/index/login/invite?code=secret',
+      origin + '/movie/0',
+      origin + '/tvshow/22?season=0',
+      origin + '/tvshow/22?episode=10000',
+      origin + '/tvshow/22?season=2&season=3',
+    ]) {
+      assert.equal(await lookup(page, href), null, href);
+      assert.equal(page.url(), 'about:blank');
+    }
+  });
+
+  test('a direct link with no visible title cannot be confirmed', async () => {
+    await mock('/movie/11', '<h1 class="movie_title" style="min-height:1px">  </h1>');
+    await assert.rejects(lookup(page, movie.url), /MovieBoxPro did not show the title/);
   });
 
   test('distinguishes empty results from a login gate', async () => {

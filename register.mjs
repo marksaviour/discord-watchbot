@@ -4,9 +4,10 @@ import { PutParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 const commands = [
   {
     name: 'watch',
-    description: 'Find a film or series and confirm it before streaming',
+    description: 'Choose a film or series by title or MovieBoxPro link before streaming',
     options: [
-      { type: 3, name: 'title', description: 'Film or series name', required: true, min_length: 1, max_length: 120 },
+      { type: 3, name: 'title', description: 'Film or series name', min_length: 1, max_length: 120 },
+      { type: 3, name: 'link', description: 'MovieBoxPro film or series page URL', min_length: 1, max_length: 1000 },
       { type: 4, name: 'season', description: 'Season number (default 1)', min_value: 1, max_value: 9999 },
       { type: 4, name: 'episode', description: 'Episode number (default 1)', min_value: 1, max_value: 9999 },
     ],

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
-import { beginPlayback, controlPlayback, playbackStatus, prepare, recoverPlayback, search } from './moviebox.mjs';
+import { beginPlayback, controlPlayback, lookup, playbackStatus, prepare, recoverPlayback, search } from './moviebox.mjs';
 import { voiceControls, voiceReader, waitForDesktop } from './discord.mjs';
 
 const site = 'https://www.movieboxpro.app';
@@ -165,6 +165,7 @@ export function createHost(page, getDesktop, config) {
 
   return {
     search: title => search(page, title),
+    lookup: link => lookup(page, link),
     start, stop, control, isPlaying,
     get faulted() { return faulted || page.isClosed(); },
     async close() {

@@ -38,4 +38,9 @@ test('Discord preview restricts the server, app and channel and labels the sampl
     ...watch.data, options: [{ name: 'title', value: 'Outside catalog' }],
   } });
   assert.match(result.data.content, /sample catalog/);
+  const link = await handle({ ...watch, data: {
+    ...watch.data, options: [{ name: 'link', value: 'https://www.movieboxpro.app/movie/11' }],
+  } });
+  assert.match(link.data.content, /Link lookup requires the live bot/);
+  assert.deepEqual(link.data.components, []);
 });
