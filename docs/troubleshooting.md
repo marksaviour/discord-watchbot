@@ -99,6 +99,12 @@ If the very first deployment fails inside CloudFormation, the stack is left in t
 
 ## Commands get no answer
 
+**Members see “Missing Permissions” or can't find `/watch`, but administrators can use it.** Discord can block a command before it reaches Watchbot. Run `npm run register -- --check` to look for restricted command defaults or integration rules. The check only reads settings. If Discord won't return the rules, inspect them directly.
+
+1. In the watch channel's **Edit Channel → Permissions**, check that the trusted role has **View Channel** and **Use Application Commands**. For a thread, check its parent channel.
+2. In **Server Settings → Integrations → Watchbot → Manage**, check **Roles & Members** and **Channels**. If `@everyone` is denied, allow the trusted role and make sure affected members have it. Check that the watch channel is allowed even if **All Channels** is denied.
+3. Check `/watch` for [separate command permissions](https://docs.discord.com/developers/interactions/application-commands#permissions), especially if Discord labels it **Not Synced**. Test again with a trusted member who isn't an administrator.
+
 **Discord won't save the Interactions Endpoint URL.** Discord tests the endpoint with signed requests when you save.
 
 - Check that `DISCORD_PUBLIC_KEY` in `.env` matches the application's public key. If you correct it, deploy again.
@@ -147,6 +153,8 @@ After **Confirm**, a failed stream produces one of these private replies. The wo
 | MovieBoxPro prepared the video. Watchbot couldn’t verify the Discord stream. | `screen sharing` | Discord didn't report the account as live within 15 seconds. Check that the streaming account has the **Video** permission in the voice channel. |
 | Watchbot couldn’t resume playback in MovieBoxPro. | `playback` | The player left fullscreen or didn't start within 12 seconds. Try again. |
 | Could not complete stream setup. Please try again or ask a server administrator for help. | Any | Read the worker log for the stage. |
+
+For a voice connection failure, look for `Discord voice connection stopped at <step> dialog=<true|false>.` The step identifies the desktop, server selection, channel selection, join controls or voice state verification. If `dialog=true`, check the [private desktop](../infra/README.md#reconnect-to-the-desktop) for a prompt covering Discord. Watchbot closes the **NEW! Bookmarks** and **Cheers to your crew** notices and handles the call survey and Push to Talk prompt. Other prompts may need your attention.
 
 For the `screen sharing` rows, the log also has `Discord sharing stopped at <step>.` where the step is `picker`, `window`, `quality`, `audio`, `go-live` or `verification`.
 
@@ -225,6 +233,7 @@ Lines the worker can write, in the order you usually see them.
 | `Delivered an empty search result.` | A member was told there were no matches. |
 | `Failed during title search (Error).` | A search or link lookup failed. The name in brackets is `TimeoutError`, `ParameterNotFound` or `Error`. |
 | `Stream setup stopped at <stage>.` | A stream failed to start at that stage. |
+| `Discord voice connection stopped at <step> dialog=…` | Which voice step failed and whether a dialog was visible. |
 | `Discord sharing stopped at <step>.` | The step of the `screen sharing` stage that failed. |
 | `Discord share controls wait=… dialogKind=… capture=…` | Diagnostic flags for a failure to open Discord's sharing dialog. |
 | `Failed during stream setup (Error).` | Follows a failed confirmation. |

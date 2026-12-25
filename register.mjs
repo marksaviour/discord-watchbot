@@ -25,6 +25,31 @@ function matchesOptions(actual = [], expected = []) {
   });
 }
 
+function warnWatchAccess(watch, overrides, app, guild, channel) {
+  const settings = 'Check Server Settings → Integrations → Watchbot → Manage.';
+  if (watch.default_member_permissions != null || watch.default_permission === false) {
+    console.warn(`/watch has a default member permission restriction. ${settings}`);
+  }
+  if (!Array.isArray(overrides) || overrides.some(entry => !Array.isArray(entry?.permissions))) {
+    console.warn(`Could not read Discord integration permissions for /watch. ${settings}`);
+    return;
+  }
+
+  // Discord uses the app's rules unless the command has its own overrides.
+  const rulesFor = id => overrides.find(entry => entry.id === id)?.permissions;
+  const custom = rulesFor(watch.id);
+  const rules = custom?.length ? custom : rulesFor(app) ?? [];
+  if (rules.some(rule => rule?.type === 1 && rule.id === guild && rule.permission === false)) {
+    console.warn(`Discord denies /watch for @everyone by default. Check that trusted members have an allowed role or individual access. ${settings}`);
+  } else if (rules.some(rule => [1, 2].includes(rule?.type) && rule.permission === false)) {
+    console.warn(`Discord restricts /watch for specific roles or members. ${settings}`);
+  }
+  // A specific channel rule takes precedence over Discord's All Channels rule.
+  const channelRule = id => rules.find(rule => rule?.type === 3 && rule.id === id);
+  const access = channelRule(channel) ?? channelRule(String(BigInt(guild) - 1n));
+  if (access?.permission === false) console.warn(`Discord restricts /watch in the watch channel. ${settings}`);
+}
+
 export async function register(args, env, request = fetch) {
   const [mode] = args;
   if (args.length > 1 || (args.length && !['--local-only', '--check'].includes(mode))) {
@@ -71,12 +96,14 @@ export async function register(args, env, request = fetch) {
     const server = await discord(`/guilds/${guild}`);
     if (server.id !== guild) throw new Error('Unexpected server ID.');
     // Text commands can also be used in announcement channels and threads.
+    let commandChannel = text;
     const channels = [['text', text, [0, 5, 10, 11, 12]], ['voice', voice, [2]]];
     for (const [label, channelId, types] of channels) {
       const channel = await discord(`/channels/${channelId}`);
       if (channel.id !== channelId || channel.guild_id !== guild || !types.includes(channel.type)) {
         throw new Error(`Check the ${label} channel type and server.`);
       }
+      if ([10, 11, 12].includes(channel.type)) commandChannel = channel.parent_id;
     }
     const registered = await discord(endpoint);
     for (const command of commands) {
@@ -85,6 +112,9 @@ export async function register(args, env, request = fetch) {
         throw new Error(`Missing or outdated /${command.name}. Run registration again.`);
       }
     }
+    const watch = registered.find(c => c.type === 1 && c.name === 'watch');
+    const overrides = await discord(endpoint + '/permissions').catch(() => null);
+    warnWatchAccess(watch, overrides, app, guild, commandChannel);
     console.log(`Verified bot ${app}, server ${guild}, both channels, /watch and /stop.`);
     return;
   }

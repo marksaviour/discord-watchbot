@@ -83,7 +83,10 @@ export async function findDesktop() {
 // Use the English desktop client's visible controls. Never select a whole screen.
 export function voiceControls(page, { guild, channel }, readState) {
   page.setDefaultTimeout(8000);
-  const disconnect = page.getByRole('button', { name: /^Disconnect(?: from Voice)?$/i }).first();
+  const disconnect = page.getByRole('button', { name: /^Disconnect(?: from Voice)?$/i })
+    .filter({ visible: true }).first();
+  const joinButton = page.getByRole('button', { name: /^Join Voice(?: Channel)?$/i })
+    .filter({ visible: true }).first();
   const server = page.locator(`[data-list-item-id="guildsnav___${guild}"]`);
   const voice = page.locator(`[data-list-item-id="channels___${channel}"]`);
   const dialog = page.getByRole('dialog').last();
@@ -96,6 +99,14 @@ export function voiceControls(page, { guild, channel }, readState) {
   }).filter({
     has: page.getByRole('button', { name: /^Don['’]t switch$/i }),
   });
+  // Discord can stack a feature announcement above a promotion at startup.
+  // Identify each by both labels and only use its own Close button.
+  const notices = [
+    [/^NEW! Bookmarks$/i, /^Got It$/i],
+    [/^Cheers to your crew$/i, /^Gift Nitro$/i],
+  ].map(([heading, action]) => page.getByRole('dialog').filter({
+    has: page.getByRole('heading', { name: heading }),
+  }).filter({ has: page.getByRole('button', { name: action }) }));
   const tab = dialog.getByRole('tab', { name: /^Applications$/i });
   const openPickerTab = visibleDialog.getByRole('tab', { name: /^Applications$/i });
   const menu = page.getByRole('menu').first();
@@ -133,10 +144,21 @@ export function voiceControls(page, { guild, channel }, readState) {
     return true;
   }
 
+  async function dismissNotice() {
+    for (const notice of notices) {
+      const top = visibleDialog.and(notice);
+      if (!await top.isVisible()) continue;
+      await top.getByRole('button', { name: /^Close$/i }).click();
+      await notice.waitFor({ state: 'hidden' });
+      return true;
+    }
+    return false;
+  }
+
   async function dismissKnownPrompts() {
     let dismissed = false;
-    for (let i = 0; i < 2; i++) {
-      if (await dismissCallSurvey() || await dismissPushToTalkPrompt()) dismissed = true;
+    for (let i = 0; i < 2 + notices.length; i++) {
+      if (await dismissNotice() || await dismissCallSurvey() || await dismissPushToTalkPrompt()) dismissed = true;
       else break;
     }
     return dismissed;
@@ -152,21 +174,39 @@ export function voiceControls(page, { guild, channel }, readState) {
   }
 
   async function join() {
-    if (await disconnect.isVisible()) throw new Error('The streamer is already in a call.');
-    // Discord sometimes asks for feedback after a previous call. Leave the
-    // rating and "don't show again" preference untouched.
-    await dismissKnownPrompts();
-    if (!(await voice.isVisible())) await server.click();
-    await voice.waitFor();
-    // The configured channel ID must be visible in this server.
-    await voice.click();
-    joined = true;
-    const joinButton = page.getByRole('button', { name: /^Join Voice(?: Channel)?$/i }).first();
-    await disconnect.or(joinButton).first().waitFor({ timeout: 15_000 });
-    if (await joinButton.isVisible()) await joinButton.click();
-    await disconnect.waitFor();
-    await waitForState(state => state?.channel_id === channel && !state.self_stream);
-    await dismissKnownPrompts();
+    let stage = 'desktop';
+    try {
+      await dismissKnownPrompts();
+      if (await disconnect.isVisible()) throw new Error('The streamer is already in a call.');
+      stage = 'server';
+      if (!await voice.isVisible()) await retryAfterKnownPrompt(() => server.click());
+      stage = 'channel';
+      await retryAfterKnownPrompt(() => voice.click());
+      joined = true;
+
+      // Some clients show a prompt before rendering the call controls. Once
+      // connected, never click another Join Voice button elsewhere on the page.
+      stage = 'join';
+      const deadline = Date.now() + 15_000;
+      let requested = false;
+      while (true) {
+        await dismissKnownPrompts();
+        if (await disconnect.isVisible()) break;
+        if (Date.now() >= deadline) throw new Error('Discord call controls unavailable.');
+        if (!requested && await joinButton.isVisible()) {
+          await joinButton.click();
+          requested = true;
+        }
+        await sleep(200);
+      }
+      stage = 'verification';
+      await waitForState(state => state?.channel_id === channel && !state.self_stream);
+      await dismissKnownPrompts();
+    } catch (error) {
+      const dialogVisible = await visibleDialog.isVisible().catch(() => false);
+      console.warn(`Discord voice connection stopped at ${stage} dialog=${dialogVisible}.`);
+      throw error;
+    }
   }
 
   async function openPicker() {

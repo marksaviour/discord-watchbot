@@ -65,7 +65,7 @@ The application provides the `/watch` and `/stop` commands and posts the control
    | Voice channel | **View Channel**, **Connect** | Checking the streaming account's [voice state](https://docs.discord.com/developers/resources/voice) |
 
 3. Add the streaming account to the server and give it **View Channel**, **Connect**, **Speak** and **Video** in the voice channel.
-4. Limit the watch channel to members you trust. Anyone who can use commands there can start the EC2 instance, which costs money, and control playback for everyone.
+4. Give trusted members **View Channel** and **Use Application Commands** in the watch channel. In **Server Settings → Integrations → Watchbot → Manage**, allow their role and the watch channel. If `/watch` has its own [command permissions](https://docs.discord.com/developers/interactions/application-commands#permissions), check those too. Keep access limited to trusted members because they can start the EC2 instance, which costs money, and control playback for everyone.
 5. Enable Developer Mode in **User Settings → Advanced**. Then right-click the server, each channel and the streaming account to copy their IDs.
 
 ## 4. Configure the project
@@ -112,6 +112,8 @@ The second command only reads. It confirms that the token belongs to the applica
 ```text
 Verified bot 123456789012345678, server 123456789012345678, both channels, /watch and /stop.
 ```
+
+The check also warns about restrictive `/watch` defaults and Discord integration rules, or if Discord won't return the rules. It leaves settings unchanged and cannot verify an individual member's access. During the preview or after deployment, try `/watch` with a trusted member who isn't an administrator.
 
 Neither command prints the token. If one fails, see [troubleshooting](troubleshooting.md#registration-and-preview).
 

@@ -69,6 +69,79 @@ describe('Discord desktop controls', { skip: !process.env.CHROME_PATH }, () => {
     assert.equal(await controls.live(), false);
   });
 
+  async function startupDialogs(t, unknown = false) {
+    const { controls, page } = await fixture(t);
+    await page.evaluate(unknown => {
+      window.actions = [];
+      const channel = document.querySelector('[data-list-item-id="channels___42"]');
+      channel.hidden = true;
+      channel.addEventListener('click', () => window.actions.push('voice'));
+      const server = document.createElement('button');
+      server.dataset.listItemId = 'guildsnav___123';
+      server.textContent = 'Server';
+      server.onclick = () => {
+        window.actions.push('server');
+        channel.hidden = false;
+      };
+      document.body.append(server);
+      document.addEventListener('keydown', event => window.actions.push(event.key));
+      function show(title, action, modal = false) {
+        const dialog = document.createElement('div');
+        dialog.setAttribute('role', 'dialog');
+        if (modal) dialog.setAttribute('aria-modal', 'true');
+        dialog.style.cssText = 'position:fixed;inset:0;background:white';
+        dialog.innerHTML = `<h2>${title}</h2><button aria-label="Close">×</button><button>${action}</button>`;
+        dialog.querySelector('[aria-label="Close"]').onclick = () => {
+          window.actions.push('close ' + title);
+          dialog.remove();
+        };
+        dialog.lastElementChild.onclick = () => window.actions.push(action);
+        document.body.append(dialog);
+      }
+      show('CHEERS TO YOUR CREW', 'Gift Nitro', true);
+      show('NEW! Bookmarks', 'Got It');
+      if (unknown) show('Unrelated notice', 'Got It');
+    }, unknown);
+    return { controls, page };
+  }
+
+  test('closes the Bookmarks and Nitro dialogs in order before selecting the server', async t => {
+    const { controls, page } = await startupDialogs(t);
+    await controls.join();
+    assert.deepEqual(await page.evaluate(() => window.actions), [
+      'close NEW! Bookmarks', 'close CHEERS TO YOUR CREW', 'server', 'voice',
+    ]);
+    assert.equal(await page.getByRole('button', { name: 'Disconnect' }).isVisible(), true);
+    await controls.leave();
+  });
+
+  test('leaves an unknown dialog above startup notices untouched when it blocks the server', async t => {
+    const { controls, page } = await startupDialogs(t, true);
+    page.setDefaultTimeout(250);
+    const warnings = [];
+    t.mock.method(console, 'warn', message => warnings.push(message));
+    await assert.rejects(controls.join(), { name: 'TimeoutError' });
+    assert.deepEqual(warnings, ['Discord voice connection stopped at server dialog=true.']);
+    assert.deepEqual(await page.evaluate(() => window.actions), []);
+    assert.equal(await page.getByRole('dialog').count(), 3);
+  });
+
+  test('dismisses Push to Talk before Disconnect appears and ignores an unrelated Join Voice button', async t => {
+    const { controls, page } = await fixture(t, '<button onclick="window.unsafe=true">Join Voice</button>');
+    await page.evaluate(() => {
+      const prompt = document.createElement('dialog');
+      prompt.innerHTML = `<h2>Push to Talk Required</h2>
+        <button onclick="this.closest('dialog').close(); call.hidden=false">Don't switch</button>
+        <button onclick="window.unsafe=true">Switch to Push to Talk</button>`;
+      document.body.append(prompt);
+      document.querySelector('[data-list-item-id="channels___42"]').onclick = () => prompt.showModal();
+    });
+    await controls.join();
+    assert.equal(await page.getByRole('button', { name: 'Disconnect' }).isVisible(), true);
+    assert.equal(await page.evaluate(() => window.unsafe), undefined);
+    await controls.leave();
+  });
+
   test('waits for the share control to render after voice connects', async t => {
     const { controls, page } = await fixture(t, `
       <button id="delayedShare" hidden onclick="picker.showModal()">Share Your Screen</button>
